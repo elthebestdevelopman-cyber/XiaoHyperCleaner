@@ -352,6 +352,12 @@ class SimpleRunner(private val service: AdbEnablerService) {
         private const val REASON_TAP_NO_EFFECT = "tap_no_effect"
 
         /**
+         * A.2: опросы стен исчерпаны, а маркеры стены на экране видны — случай «стена есть,
+         * но её больше не опрашивают». Снимок отвечает на вопрос, что это была за стена.
+         */
+        private const val REASON_WALL_SKIPPED_WITH_MARKERS = "wall_skipped_with_markers"
+
+        /**
          * Гейт тапа: сколько чтений bounds ПОДРЯД считается стабильностью, потолок ожидания
          * стабильности и шаг опроса. Бюджет шага эти окна не увеличивают.
          */
@@ -1172,8 +1178,8 @@ class SimpleRunner(private val service: AdbEnablerService) {
         lastFailureReason = null
         lastReadSwitchState = null
         lastRevokeReason = REASON_REVOKE_NOT_CONFIRMED
-        // A3: одноразовые снимки считаются на прогон, а не на жизнь раннера.
-        snapshotCasesClaimed.clear()
+        // A.2: одноразовые снимки считаются на ПРОГОН (`StepDiagnostics.currentRunId()`), а не на
+        // исполнение шага — сброс живёт в [claimSnapshotCase].
         entryPackages.clear()
         // Кандидаты входа резолвятся заново на каждый шаг: состав пакетов мог измениться.
         entryCandidatesStepId = null
@@ -3505,23 +3511,50 @@ class SimpleRunner(private val service: AdbEnablerService) {
         )
     }
 
-    /** Случаи, для которых дамп в этом прогоне уже снят: один снимок на случай, не на прогон. */
+    /** Случаи, для которых дамп в ЭТОМ ПРОГОНЕ уже снят: один снимок на случай, не на шаг. */
     private val snapshotCasesClaimed = HashSet<String>()
 
+    /** Id прогона, к которому относится содержимое [snapshotCasesClaimed]. */
+    private var snapshotRunId: String? = null
+
     /**
-     * A3: одноразовый дамп дерева в момент, когда ожидаемый диалог так и не появился
+     * Право на одноразовый снимок случая `<шаг>#<причина>`.
+     *
+     * Дедуп считается на ПРОГОН ([StepDiagnostics.currentRunId]), а не на исполнение шага:
+     * прогон — это форвард и откат одной сессии (`beginRun()` вызывается один раз, на первом
+     * шаге), поэтому один и тот же случай не плодит файл в каждой фазе.
+     *
+     * `currentRunId() == null` — прогон ещё не начинался (откат после перезапуска процесса,
+     * unit-тесты): снимок пишется БЕЗ дедупа. Терять дамп раннего провала нельзя, а число
+     * вызовов уже ограничено — причины срабатывают одноразово на исполнение шага.
+     */
+    internal fun claimSnapshotCase(stepId: String, reason: String): Boolean =
+        claimSnapshotCaseForRun(StepDiagnostics.currentRunId(), stepId, reason)
+
+    /** Дедуп снимков по явному id прогона (null — дедупа нет). internal — для тестов. */
+    internal fun claimSnapshotCaseForRun(runId: String?, stepId: String, reason: String): Boolean {
+        if (runId == null) return true
+        if (snapshotRunId != runId) {
+            snapshotRunId = runId
+            snapshotCasesClaimed.clear()
+        }
+        return snapshotCasesClaimed.add("$stepId#$reason")
+    }
+
+    /**
+     * A3/A.2: одноразовый дамп дерева в момент, когда ожидаемый диалог так и не появился
      * (`dialog_missing` — истекло окно ожидания; `tap_no_effect` — тап не дал эффекта даже
-     * после координатного повтора). Снимается ДО любого закрытия диалога и BACK: уведённый
+     * после координатного повтора; `wall_skipped_with_markers` — опросы стен исчерпаны, а
+     * маркеры стены на экране). Снимается ДО любого закрытия диалога и BACK: уведённый
      * экран ничего не объясняет. Повтор того же случая в прогоне файл не дублирует — пишется
      * нота `snapshot already taken`. Файловый ввод-вывод идёт на IO: шаг не задерживается.
      */
     private suspend fun captureMissingDialogSnapshot(step: SimpleSteps.Step, reason: String) {
-        val key = "${step.id}#$reason"
-        if (!snapshotCasesClaimed.add(key)) {
-            AppLog.i(TAG, "diag: snapshot already taken for $key")
+        if (!::romProfile.isInitialized) return
+        if (!claimSnapshotCase(step.id, reason)) {
+            AppLog.i(TAG, "diag: snapshot already taken for ${step.id}#$reason")
             return
         }
-        if (!::romProfile.isInitialized) return
         withContext(Dispatchers.IO) {
             DiagnosticSnapshotManager.captureAndSaveSnapshot(
                 service,
@@ -6443,13 +6476,21 @@ class SimpleRunner(private val service: AdbEnablerService) {
     private var wallSkipNotedForStep = false
 
     /**
+     * Бюджет итераций `not_found` одной классификации в ТЕКУЩЕМ исполнении шага: дорогие
+     * повторы классифицированной, но не закрытой стены (см. [ConsentWallHandler.NotFoundBudget]).
+     */
+    internal val wallNotFoundBudget = ConsentWallHandler.NotFoundBudget()
+
+    /**
      * Начало исполнения шага: лимит стен действует на ИСПОЛНЕНИЕ шага, не на прогон и не
      * на фазу. SimpleRunner — один экземпляр на сервис, поэтому без сброса шаг, исчерпавший
      * лимит в форварде, в откате не получил бы ни одного опроса (а стены в откате дороги).
+     * Бюджет `not_found` сбрасывается по той же причине: это бюджет ИСПОЛНЕНИЯ, а не прогона.
      */
     internal fun onStepExecutionStart() {
         wallMissesForStep = 0
         wallSkipNotedForStep = false
+        wallNotFoundBudget.reset()
         lastLevelRetryClaimed = false
     }
 
@@ -6469,17 +6510,30 @@ class SimpleRunner(private val service: AdbEnablerService) {
     internal fun shouldPollWalls(structuralDialog: Boolean): Boolean =
         structuralDialog || wallPollAllowed()
 
-    /** Учёт опроса: находка сбрасывает счётчик, пустое чтение копит. */
-    internal fun registerWallPollResult(handled: Int) {
-        if (handled > 0) wallMissesForStep = 0 else wallMissesForStep++
+    /**
+     * Учёт опроса: находка сбрасывает счётчик, промах копит его ТОЛЬКО у классифицированной
+     * стены (`markers>0 || dialog`). Пустое чтение (стены на экране нет) лимит не тратит: до
+     * A.2 три пустых опроса навигации съедали бюджет шага, и настоящая стена, вставшая после
+     * перехода/тапа, уже не опрашивалась (прогон rmvo4kau2: 20+ нот
+     * `wall_poll_skipped markers=0 dialog=false` на шагах без стен).
+     */
+    internal fun registerWallPollResult(handled: Int, wallClassified: Boolean) {
+        when {
+            handled > 0 -> wallMissesForStep = 0
+            wallClassified -> wallMissesForStep++
+        }
     }
 
     /**
      * Нота о пропуске опроса — один раз на исполнение шага: обработчик зовётся до ~20 раз,
      * и повторная запись давала бы столько же одинаковых строк. `markers` отвечает на вопрос
      * «видна ли стена уже сейчас»: одно чтение текста экрана при первом пропуске.
+     *
+     * A.2: лимит тратится только классифицированными стенами, поэтому `markers>0` в этой ноте
+     * означает «стена видна, а опросы кончились» — такой случай снимается дампом
+     * `wall_skipped_with_markers` (один на случай ЗА ПРОГОН, см. [claimSnapshotCase]).
      */
-    private fun noteWallPollSkipped(stepId: String) {
+    private suspend fun noteWallPollSkipped(step: SimpleSteps.Step) {
         if (wallSkipNotedForStep) return
         wallSkipNotedForStep = true
         val markers = wallMarkerHits()
@@ -6488,11 +6542,14 @@ class SimpleRunner(private val service: AdbEnablerService) {
         // нельзя судить, была ли стена (carousel: markers=3 и при этом OK toggled, 25.10).
         val dialog = wallDialogNow()
         StepDiagnostics.note(
-            stepId,
+            step.id,
             "CONSENT",
             "wall_poll_skipped skipped=$wallMissesForStep markers=$markers dialog=$dialog " +
                 "screen=${activePackage() ?: "-"}"
         )
+        if (markers > 0) {
+            captureMissingDialogSnapshot(step, REASON_WALL_SKIPPED_WITH_MARKERS)
+        }
     }
 
     /** Экран структурно диалог или рекламная стена (а не просто текст с теми же словами). */
@@ -6520,7 +6577,7 @@ class SimpleRunner(private val service: AdbEnablerService) {
         // израсходован навигацией (see [shouldPollWalls]).
         val structural = wallDialogNow()
         if (!shouldPollWalls(structural)) {
-            noteWallPollSkipped(step.id)
+            noteWallPollSkipped(step)
             return 0
         }
         val handled = ConsentWallHandler.handleUntilSettled(
@@ -6544,11 +6601,19 @@ class SimpleRunner(private val service: AdbEnablerService) {
                 step.id,
                 SemanticCatalog.maxConsentIterationsPolicy()
             ),
-            isCancelled = { cancelled }
+            isCancelled = { cancelled },
+            // A.2: бюджет `not_found` одной классификации на ИСПОЛНЕНИЕ шага — состояние в
+            // раннере, потому что исполнение шага это серия вызовов обработчика.
+            notFoundBudget = wallNotFoundBudget
         )
         // Пустой структурный опрос лимит не копит: диалог на экране — не «пустое чтение»
         // (иначе чужая стена, которую политика не трогает, съедала бы бюджет шага).
-        if (!structural) registerWallPollResult(handled)
+        // Промах копит только КЛАССИФИЦИРОВАННАЯ стена (`markers>0`): текст экрана читается
+        // один раз и только на пути промаха (при находке лимит просто сбрасывается).
+        if (!structural) {
+            val markers = if (handled == 0) wallMarkerHits() else 0
+            registerWallPollResult(handled, wallClassified = markers > 0)
+        }
         if (handled > 0) {
             // Стена только что закрыта: короткий опрос вместо фиксированной паузы —
             // как только рекламного/диалогового экрана нет, идём дальше.

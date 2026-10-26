@@ -3,17 +3,21 @@ package com.xiaohypercleaner.service
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityNodeInfo
 import com.xiaohypercleaner.data.AdaptiveCatalog
+import com.xiaohypercleaner.data.ConsentWallHandler
 import com.xiaohypercleaner.data.RomFamily
 import com.xiaohypercleaner.data.RomProfile
 import com.xiaohypercleaner.data.RomRegion
 import com.xiaohypercleaner.data.SemanticCatalog
 import com.xiaohypercleaner.data.SimpleSteps
+import com.xiaohypercleaner.util.StepDiagnostics
 import android.accessibilityservice.GestureDescription
 import android.graphics.RectF
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -135,13 +139,97 @@ class SimpleRunnerDrillTest {
         )
     }
     @Test
-    fun `wall polling stops after empty reads`() {
-        // Прогон 23–24.10: обработчик стен зовётся на шаге до 20 раз, и каждый пустой
-        // опрос стоил ~0,9 с (dismiss-стена cause=network держала browser_sys 9 с).
-        repeat(3) { runner.registerWallPollResult(0) }
-        assertFalse("после трех пустых чтений опрос шага прекращается", runner.wallPollAllowed())
-        runner.registerWallPollResult(1)
-        assertTrue("найденная стена сбрасывает счетчик", runner.wallPollAllowed())
+    fun `wall polling stops after classified wall misses`() {
+        // Прогон 23–24.10: обработчик стен зовётся на шаге до 20 раз, и каждый
+        // классифицированный, но не закрытый диалог стоил ~0,9 с (dismiss-стена
+        // cause=network держала browser_sys 9 с). A.2: лимит считает именно такие
+        // промахи — пустые чтения бюджет шага не тратят (см. следующий тест).
+        repeat(3) { runner.registerWallPollResult(handled = 0, wallClassified = true) }
+        assertFalse("после трех промахов по стене опрос шага прекращается", runner.wallPollAllowed())
+        runner.registerWallPollResult(handled = 1, wallClassified = true)
+        assertTrue("закрытая стена сбрасывает счетчик", runner.wallPollAllowed())
+    }
+
+    @Test
+    fun `empty wall polls do not spend the miss limit`() {
+        // Прогон rmvo4kau2: 20+ нот `wall_poll_skipped markers=0 dialog=false` — лимит
+        // съедали ПУСТЫЕ чтения навигации, и стена, вставшая после перехода/тапа, уже не
+        // опрашивалась. Пустое чтение стены не классифицирует, значит и бюджет не тратит.
+        repeat(6) { runner.registerWallPollResult(handled = 0, wallClassified = false) }
+        assertTrue("пустые чтения лимит не тратят", runner.wallPollAllowed())
+
+        repeat(3) { runner.registerWallPollResult(handled = 0, wallClassified = true) }
+        assertFalse(
+            "три промаха по классифицированной стене лимит исчерпывают",
+            runner.wallPollAllowed()
+        )
+    }
+
+    @Test
+    fun `not found budget is per step execution`() {
+        // A.2: дорогая классификация (`kind/cause`) не крутится дольше бюджета на ОДНО
+        // исполнение шага (themes: 4× not_found cause=alert, ~9 с). Сброс — в начале
+        // исполнения: шаг, исчерпавший бюджет в форварде, в откате получает его заново.
+        repeat(ConsentWallHandler.MAX_NOT_FOUND_PER_CLASSIFICATION) {
+            runner.wallNotFoundBudget.register("dialog/alert")
+        }
+        assertTrue(
+            "бюджет классификации исчерпан",
+            runner.wallNotFoundBudget.exhausted("dialog/alert")
+        )
+        assertFalse(
+            "другая классификация не затронута",
+            runner.wallNotFoundBudget.exhausted("dialog/network")
+        )
+        runner.onStepExecutionStart()
+        assertFalse(
+            "новое исполнение шага выдает бюджет заново",
+            runner.wallNotFoundBudget.exhausted("dialog/alert")
+        )
+    }
+
+    @Test
+    fun `snapshot dedup is per run id, not per step execution`() {
+        // A.2: дедуп одноразовых снимков считается на ПРОГОН (форвард + откат одной сессии),
+        // а не на исполнение шага: без этого один и тот же случай плодил файл в каждой фазе.
+        assertTrue("первый снимок случая", runner.claimSnapshotCaseForRun("r1", "msa", "dialog_missing"))
+        assertFalse(
+            "повтор того же случая в прогоне файл не дублирует",
+            runner.claimSnapshotCaseForRun("r1", "msa", "dialog_missing")
+        )
+        assertTrue(
+            "другой случай того же шага — свой снимок",
+            runner.claimSnapshotCaseForRun("r1", "msa", "tap_no_effect")
+        )
+        assertTrue(
+            "новый прогон — снимок снова разрешён",
+            runner.claimSnapshotCaseForRun("r2", "msa", "dialog_missing")
+        )
+    }
+
+    @Test
+    fun `snapshot without a started run is written without dedup`() {
+        // currentRunId() == null — прогон ещё не начинался (откат после перезапуска
+        // процесса, unit-тесты). Терять дамп раннего провала нельзя: снимок пишется, а
+        // дедупа нет — иначе первый же вызов «съел» бы единственный файл случая.
+        StepDiagnostics.resetRunForTest()
+        assertNull("прогон не начат", StepDiagnostics.currentRunId())
+        assertTrue("снимок разрешён", runner.claimSnapshotCase("msa", "wall_skipped_with_markers"))
+        assertTrue(
+            "дедупа нет — тот же случай разрешён снова",
+            runner.claimSnapshotCase("msa", "wall_skipped_with_markers")
+        )
+
+        StepDiagnostics.beginRun()
+        assertNotNull("прогон начат", StepDiagnostics.currentRunId())
+        assertTrue(
+            "первый случай нового прогона",
+            runner.claimSnapshotCase("msa", "wall_skipped_with_markers")
+        )
+        assertFalse(
+            "внутри прогона дедуп работает",
+            runner.claimSnapshotCase("msa", "wall_skipped_with_markers")
+        )
     }
 
     @Test
@@ -150,7 +238,7 @@ class SimpleRunnerDrillTest {
         // вставшая ПОСЛЕ тапа по тумблеру, не классифицировалась вовсе —
         // `reverse_consent attempt=1..3 walls=0` → consent_not_confirmed. Структурный
         // диалог обязан опрашиваться независимо от лимита пустых чтений.
-        repeat(3) { runner.registerWallPollResult(0) }
+        repeat(3) { runner.registerWallPollResult(handled = 0, wallClassified = true) }
         assertFalse("лимит пустых чтений исчерпан", runner.wallPollAllowed())
         assertTrue("диалог на экране — опрос обязателен", runner.shouldPollWalls(structuralDialog = true))
         assertFalse("без диалога лимит действует", runner.shouldPollWalls(structuralDialog = false))
@@ -225,7 +313,7 @@ class SimpleRunnerDrillTest {
         // SimpleRunner — один экземпляр на сервис: без сброса в начале исполнения шага
         // исчерпанный в форварде лимит переносился в откат, и стены там не опрашивались
         // вовсе (а откат — дорогое место: browser_sys 9 с по walls_recon.md).
-        repeat(3) { runner.registerWallPollResult(0) }
+        repeat(3) { runner.registerWallPollResult(handled = 0, wallClassified = true) }
         assertFalse("лимит исчерпан в предыдущем исполнении", runner.wallPollAllowed())
 
         // run() начинается со сброса лимита; поведение шага на моках не важно —

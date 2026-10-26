@@ -17,13 +17,28 @@ object StepDiagnostics {
     private const val SCREEN_CAP = 280
     private const val WINDOWS_CAP = 12
 
+    /** Sentinel «прогон не начинался»: в лог уходит как `run=none`, наружу — null. */
+    private const val NONE_RUN_ID = "none"
+
     @Volatile
-    private var runId: String = "none"
+    private var runId: String = NONE_RUN_ID
 
     fun beginRun(): String {
         runId = "r${System.currentTimeMillis().toString(36)}"
         AppLog.i(TAG, "DIAG run=$runId event=BEGIN sdk=${Build.VERSION.SDK_INT}")
         return runId
+    }
+
+    /**
+     * Id текущего прогона или null, если прогон ещё не начинался ([beginRun] не звался:
+     * например, откат после перезапуска процесса). Нужен дедупу одноразовых снимков —
+     * они считаются на прогон, а не на исполнение шага.
+     */
+    fun currentRunId(): String? = runId.takeIf { it != NONE_RUN_ID }
+
+    /** Сброс состояния прогона для тестов: случай «прогон не начат» иначе недостижим. */
+    internal fun resetRunForTest() {
+        runId = NONE_RUN_ID
     }
 
     fun endRun(completed: Int, failed: Int, skipped: Int) {

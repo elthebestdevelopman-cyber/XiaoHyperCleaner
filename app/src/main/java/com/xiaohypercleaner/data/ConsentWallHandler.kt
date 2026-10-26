@@ -121,6 +121,14 @@ object ConsentWallHandler {
     /** Отрицательные кнопки диалогов (для теста: «Отклонить» — из промпта карусели). */
     internal fun alertNegativeTextsForTest(): List<String> = ALERT_NEGATIVE_TEXTS
 
+    /**
+     * Попадание лексикона welcome-стен в текст экрана (`welcomeHit` правил 4/5/7) — для
+     * тестов: от него зависит, закрывается ли диалог системным BACK
+     * ([DialogAction.backFallback]). Само значение — локальная переменная [classify].
+     */
+    internal fun welcomeHitForTest(screenText: String): Boolean =
+        markerHit(screenText, SemanticCatalog.welcomeMarkers())
+
     /** Обобщённые подтверждения: не считаются «владением» диалога шагом. */
     private val GENERIC_CONFIRM_TEXTS =
         setOf("ok", "ок", "oк", "yes", "да", "aceptar", "确定", "ठीक है", "oke")
@@ -238,8 +246,49 @@ object ConsentWallHandler {
          * убивала процесс приложения (прогон rmvo4c03j). Инвариант: лучше незакрытая
          * стена, чем убитый прогон.
          */
-        val allowWelcomeFallback: Boolean = false
+        val allowWelcomeFallback: Boolean = false,
+        /**
+         * Закрытие системным BACK, когда кнопки/крестика закрытия на экране нет.
+         *
+         * Ставится обманке-промпту (`kind=decoy`) и прочей стене, подтверждённой маркерами
+         * (правило 7): у такой стены бывает только кнопка продолжения, и повторные пустые
+         * итерации `not_found` дороже одного BACK (прогон rmvo4kau2: themes 4×
+         * `not_found cause=alert`, ~9 с). Retry-копия в [handleOnce] флаг снимает — BACK на
+         * одну классификацию ровно один; следующий опрос нажмёт его снова, если стена жива.
+         */
+        val backFallback: Boolean = false
     )
+
+    /** Итераций `not_found` одной классификации на ОДНО исполнение шага (A.2). */
+    internal const val MAX_NOT_FOUND_PER_CLASSIFICATION = 2
+
+    /**
+     * Бюджет итераций `not_found` одной классификации (`kind/cause`) на исполнение шага.
+     *
+     * Классифицированная, но не закрытая стена повторяется на каждом опросе шага: в прогоне
+     * rmvo4kau2 стена «Тем» дала 4 × `not_found cause=alert` (~9 с) — каждый опрос снова
+     * уходил в диспатч по заведомо отсутствующей кнопке. Две попытки отделяют «кнопка не
+     * нашлась сразу» от «кнопки нет вообще»; дальше опрос отвечает без диспатча.
+     *
+     * Состояние живёт в SimpleRunner и сбрасывается в начале исполнения шага (исполнение —
+     * это серия вызовов обработчика), поэтому класс без Android и без собственного таймера.
+     */
+    class NotFoundBudget(private val limit: Int = MAX_NOT_FOUND_PER_CLASSIFICATION) {
+        private val counts = HashMap<String, Int>()
+
+        fun exhausted(key: String): Boolean = (counts[key] ?: 0) >= limit
+
+        fun register(key: String) {
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+
+        fun reset() {
+            counts.clear()
+        }
+    }
+
+    /** Ключ классификации для [NotFoundBudget]: вид диалога и причина решения. */
+    internal fun classificationKey(action: DialogAction): String = "${action.kind}/${action.cause}"
 
     /**
      * Обрабатывает диалог, если он на экране. Вызывается в начале шага
@@ -265,7 +314,12 @@ object ConsentWallHandler {
          * (прогон rmumuqr53: три ложных `kind=welcome` на step=filemanager,
          * route 3/4 и 4/4 = ok=false).
          */
-        allowWelcome: Boolean = true
+        allowWelcome: Boolean = true,
+        /**
+         * Бюджет итераций `not_found` одной классификации на исполнение шага
+         * ([NotFoundBudget]). null — без бюджета (разовый вызов, прежнее поведение).
+         */
+        notFoundBudget: NotFoundBudget? = null
     ): Outcome {
         if (isCancelled()) return Outcome(false, "none", "cancelled", safeToContinue = false)
         val root = service.rootInActiveWindow
@@ -293,6 +347,22 @@ object ConsentWallHandler {
         if (action == null) {
             recycle(root)
             return Outcome(false, "none", "no_dialog", safeToContinue = true)
+        }
+        // A.2: одна и та же классификация не крутится дольше бюджета. Проверка ДО тапа и
+        // ДО BACK-фолбэка: повторный диспатч по заведомо отсутствующей кнопке — это секунды
+        // бюджета шага и ложные «действия» в логе (themes: 4× not_found cause=alert, ~9 с).
+        val classificationKey = classificationKey(action)
+        if (notFoundBudget != null && notFoundBudget.exhausted(classificationKey)) {
+            recycle(root)
+            log(
+                stepId = stepId,
+                action = action,
+                ownerPackage = owner,
+                verified = false,
+                decision = "not_found_budget",
+                screenText = screenText
+            )
+            return Outcome(false, action.kind, "not_found_budget", safeToContinue = true)
         }
         // Welcome-стена — только при НАЛИЧИИ живой кнопки согласия: на обычных экранах
         // (список Проводника, drawer) слова «Еще»/«Настройки» совпадают с welcomeActions,
@@ -377,6 +447,7 @@ object ConsentWallHandler {
             }
         }
         if (!dispatched) {
+            notFoundBudget?.register(classificationKey)
             log(stepId, action, owner, verified = false, decision = "not_found", screenText = screenText)
             return Outcome(false, action.kind, action.decision, safeToContinue = false)
         }
@@ -385,8 +456,11 @@ object ConsentWallHandler {
         if (!verified && (action.kind == "dialog" || action.kind == "decoy")) {
             // Первый тап мог не попасть (MIUI меняет подпись кнопки после
             // анимации): один повтор расширенным набором, затем честный отказ.
+            // BACK в повторе ЗАПРЕЩЁН: стена на то и стена, что закрывается ОДНИМ BACK
+            // (второй BACK уводит ещё один экран — и это уже чужая навигация).
             val retry = action.copy(
-                texts = (ALERT_NEGATIVE_TEXTS + SemanticCatalog.dismissTexts()).distinct()
+                texts = (ALERT_NEGATIVE_TEXTS + SemanticCatalog.dismissTexts()).distinct(),
+                backFallback = false
             )
             dispatch(bridge, retry)
             verified = settled(service, screenText)
@@ -426,10 +500,11 @@ object ConsentWallHandler {
                         (SemanticCatalog.welcomeActions() + action.texts).distinct(),
                         action.markers
                     ))
-                // Обманка обновления GetApps (`UpgradeDialogActivity`): кнопки закрытия в
-                // дереве нет вовсе (только «Обновить», которую нажимать нельзя) — закрываем
-                // системным BACK (проверено на устройстве: промпт уходит, магазин остаётся).
-                byWall || (action.kind == "decoy" && bridge.pressBack())
+                // Кнопок закрытия в дереве нет (обманка обновления GetApps
+                // `UpgradeDialogActivity`, стена без отрицательной кнопки) — закрываем
+                // системным BACK. Флаг BACK ставит ТОЛЬКО classify (`backFallback`):
+                // «на веру» BACK не жмём.
+                byWall || (action.backFallback && bridge.pressBack())
             }
         }
 
@@ -559,7 +634,9 @@ object ConsentWallHandler {
                 cause = "update_prompt",
                 texts = (ALERT_NEGATIVE_TEXTS + dismissTexts).distinct(),
                 markers = SemanticCatalog.decoyMarkers(),
-                ids = SemanticCatalog.decoyCloseIds()
+                ids = SemanticCatalog.decoyCloseIds(),
+                // Крестика в дереве может не быть вовсе (UpgradeDialogActivity) — тогда BACK.
+                backFallback = true
             )
         }
 
@@ -697,7 +774,14 @@ object ConsentWallHandler {
                 markers = alertMarkers,
                 // Промо-диалоги MIUI (Mi Music «Ярлыки функций доступны сейчас») —
                 // это AlertDialog-подобные окна с единственной кнопкой по id.
-                ids = SemanticCatalog.dismissCloseIds()
+                ids = SemanticCatalog.dismissCloseIds(),
+                // Стена (маркеры стены на экране), которую шаг не принял — route-шаг с
+                // `welcomeAllowed=false` или стена, чей текст совпал с itemTexts/screenMarkers
+                // шага (themes: «Условия использования … Персональные рекомендации»): кнопки
+                // закрытия у неё нет, и без BACK каждый опрос давал `not_found` (4× за шаг,
+                // ~9 с, прогон rmvo4kau2). BACK ставится ТОЛЬКО по маркерам стены: экран без
+                // них — обычный диалог, и уводить его BACK нельзя.
+                backFallback = welcomeHit
             )
         }
 
@@ -720,7 +804,9 @@ object ConsentWallHandler {
         /** Подписи приложений-целей шага: по ним узнаём адресата permission-запроса. */
         stepLabels: List<String> = emptyList(),
         /** Welcome-стены шага (route-шаги их не принимают: `welcomeAllowed: false`). */
-        allowWelcome: Boolean = true
+        allowWelcome: Boolean = true,
+        /** Бюджет `not_found` одной классификации на исполнение шага (общий на все опросы). */
+        notFoundBudget: NotFoundBudget? = null
     ): Int {
         var handled = 0
         val limit = maxIterations.coerceAtLeast(1)
@@ -732,7 +818,7 @@ object ConsentWallHandler {
             if (isCancelled()) break
             val outcome = handleOnce(
                 service, bridge, stepId, stepConsentTexts, stepConfirmTexts, stepPackages,
-                isCancelled, stepLabels, allowWelcome
+                isCancelled, stepLabels, allowWelcome, notFoundBudget
             )
             if (!outcome.handled) break
             handled++

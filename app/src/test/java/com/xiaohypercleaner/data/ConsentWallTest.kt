@@ -40,6 +40,12 @@ class ConsentWallTest {
     /** Resource-id, которые есть на «экране» теста: остальные боевой мост не найдёт. */
     private val knownIds = mutableSetOf<String>()
 
+    /** Сколько BACK отправил мост «кнопок закрытия нет» (стена без отрицательной кнопки). */
+    private var wallBacks = 0
+
+    /** Сколько тапов пытался этот мост: после исчерпания бюджета `not_found` их быть не должно. */
+    private var wallTaps = 0
+
     private val bridge = object : ConsentWallHandler.TapBridge {
         var tapResult = true
 
@@ -94,6 +100,8 @@ class ConsentWallTest {
         tappedTexts.clear()
         tappedIds.clear()
         knownIds.clear()
+        wallBacks = 0
+        wallTaps = 0
         bridge.swipes = 0
         bridge.events.clear()
         service = Mockito.mock(AccessibilityService::class.java)
@@ -707,6 +715,23 @@ class ConsentWallTest {
         return n
     }
 
+    /**
+     * Мост «кнопок закрытия на экране нет»: любой тап не находит узла (общий [bridge]
+     * отвечает «нажал»), BACK считается — им и закрывается стена без отрицательной кнопки.
+     */
+    private fun noButtonBridge(): ConsentWallHandler.TapBridge =
+        object : ConsentWallHandler.TapBridge {
+            override suspend fun tapByTexts(texts: List<String>): Boolean {
+                wallTaps++
+                return false
+            }
+
+            override suspend fun pressBack(): Boolean {
+                wallBacks++
+                return true
+            }
+        }
+
     @Test
     fun `default browser prompt is dismissed by negative button`() = runTest {
         val root = container(
@@ -974,6 +999,148 @@ class ConsentWallTest {
         assertTrue("обманка распознана и закрыта", outcome.handled)
         assertEquals("decoy", outcome.kind)
         assertTrue("обманка без кнопки закрытия закрывается BACK: $backs", backs >= 1)
+    }
+
+    @Test
+    fun `welcome wall without a negative button is closed by a single back`() = runTest {
+        // Прогон rmvo4kau2: стена «Тем» («Условия использования … Персональные рекомендации»)
+        // доходила до правила 7 — itemTexts шага блокировали welcome-ветку, кнопки закрытия в
+        // дереве нет, и каждый опрос давал not_found cause=alert (4×, ~9 с). Такая стена
+        // закрывается ОДНИМ BACK: экран после него меняется, значит закрытие подтверждено.
+        withLocale("ru") {
+            val wallText = "Условия использования Добро пожаловать в Темы! " +
+                "Приложение позволяет настраивать Персональные рекомендации"
+            val title = Mockito.mock(AccessibilityNodeInfo::class.java)
+            Mockito.`when`(title.viewIdResourceName).thenReturn("android:id/alertTitle")
+            Mockito.`when`(title.text).thenAnswer {
+                if (wallBacks > 0) "$wallText закрыто" else wallText
+            }
+            Mockito.`when`(title.childCount).thenReturn(0)
+            val root = container(title)
+            Mockito.`when`(root.packageName).thenReturn("com.android.thememanager")
+            Mockito.`when`(service.rootInActiveWindow).thenReturn(root)
+
+            val action = ConsentWallHandler.classify(
+                screenText = wallText,
+                ownerPackage = "com.android.thememanager",
+                stepPackages = listOf("com.android.thememanager"),
+                stepId = "themes",
+                stepConfirmTexts = emptyList(),
+                stepConsentTexts = emptyList(),
+                alertDialog = true
+            )
+            assertEquals("стена не принята шагом — правило 7", "alert", action?.cause)
+            assertTrue("BACK разрешён маркерами стены", action?.backFallback == true)
+
+            val outcome = ConsentWallHandler.handleOnce(service, noButtonBridge(), "themes")
+
+            assertTrue("стена закрыта", outcome.handled)
+            assertEquals("dialog", outcome.kind)
+            assertEquals("dismissed", outcome.decision)
+            assertEquals("стена без кнопки закрывается ОДНИМ BACK", 1, wallBacks)
+        }
+    }
+
+    @Test
+    fun `wall back fallback is used once per classification`() = runTest {
+        // Экран стены не меняется (BACK не закрыл стену): повторная попытка расширенным
+        // набором не должна жать BACK второй раз — второй BACK уводит ещё один экран, и это
+        // уже чужая навигация.
+        withLocale("ru") {
+            val wallText = "Условия использования Добро пожаловать в Темы! Персональные рекомендации"
+            val root = container(dialogNode("android:id/alertTitle", wallText))
+            Mockito.`when`(root.packageName).thenReturn("com.android.thememanager")
+            Mockito.`when`(service.rootInActiveWindow).thenReturn(root)
+
+            val outcome = ConsentWallHandler.handleOnce(service, noButtonBridge(), "themes")
+
+            assertEquals(
+                "решение осталось dismiss-решением, но экран не изменился",
+                "dismissed",
+                outcome.decision
+            )
+            assertFalse("закрытие не подтверждено (settled=false)", outcome.safeToContinue)
+            assertEquals("BACK отправлен ровно один раз", 1, wallBacks)
+        }
+    }
+
+    @Test
+    fun `alert dialog without wall markers is not closed by back`() = runTest {
+        // Граница A.2: BACK без маркеров стены не ставится — обычный диалог уводить нельзя.
+        // Мутация `backFallback = true` (вместо `welcomeHit`) роняет этот тест дважды:
+        // по флагу в решении и по фактическому BACK.
+        withLocale("ru") {
+            val dialogText = "Mi Video Продолжить просмотр в фоновом режиме"
+            val root = container(dialogNode("android:id/alertTitle", dialogText))
+            Mockito.`when`(root.packageName).thenReturn("com.miui.videoplayer")
+            Mockito.`when`(service.rootInActiveWindow).thenReturn(root)
+
+            assertFalse(
+                "маркеров стены на экране нет — welcomeHit=false",
+                ConsentWallHandler.welcomeHitForTest(dialogText)
+            )
+
+            val action = ConsentWallHandler.classify(
+                screenText = dialogText,
+                ownerPackage = "com.miui.videoplayer",
+                stepPackages = listOf("com.miui.videoplayer"),
+                stepId = "mivideo",
+                stepConfirmTexts = emptyList(),
+                stepConsentTexts = emptyList(),
+                alertDialog = true
+            )
+            assertEquals("обычный alert-диалог, правило 7", "alert", action?.cause)
+            assertFalse("BACK без маркеров стены не ставится", action?.backFallback == true)
+
+            val outcome = ConsentWallHandler.handleOnce(service, noButtonBridge(), "mivideo")
+
+            assertFalse("кнопки нет — диалог не закрыт", outcome.handled)
+            assertTrue("тап по кнопкам всё же попробовали", wallTaps >= 1)
+            assertEquals("BACK не жмём", 0, wallBacks)
+        }
+    }
+
+    @Test
+    fun `not found of the same classification is capped per step execution`() = runTest {
+        // Прогон rmvo4kau2: один и тот же not_found cause=alert повторялся 4 раза за шаг
+        // (~9 с), каждый раз заново ища несуществующую кнопку. Две попытки на
+        // классификацию за исполнение шага, дальше опрос отвечает без диспатча.
+        withLocale("ru") {
+            val dialogText = "Mi Video Продолжить просмотр в фоновом режиме"
+            val root = container(dialogNode("android:id/alertTitle", dialogText))
+            Mockito.`when`(root.packageName).thenReturn("com.miui.videoplayer")
+            Mockito.`when`(service.rootInActiveWindow).thenReturn(root)
+            val budget = ConsentWallHandler.NotFoundBudget()
+            val bridge = noButtonBridge()
+
+            repeat(ConsentWallHandler.MAX_NOT_FOUND_PER_CLASSIFICATION) {
+                val outcome = ConsentWallHandler.handleOnce(
+                    service, bridge, "mivideo", notFoundBudget = budget
+                )
+                assertFalse("кнопки нет — стена не закрыта", outcome.handled)
+            }
+            val tapsBefore = wallTaps
+            val capped = ConsentWallHandler.handleOnce(
+                service, bridge, "mivideo", notFoundBudget = budget
+            )
+
+            assertFalse("после бюджета стена не закрыта", capped.handled)
+            assertEquals("бюджет исчерпан — диспатча нет", tapsBefore, wallTaps)
+            assertEquals("not_found_budget", capped.decision)
+        }
+    }
+
+    @Test
+    fun `not found budget counts per classification and resets`() {
+        val budget = ConsentWallHandler.NotFoundBudget()
+        assertFalse("свежий бюджет не исчерпан", budget.exhausted("dialog/alert"))
+        repeat(ConsentWallHandler.MAX_NOT_FOUND_PER_CLASSIFICATION) {
+            budget.register("dialog/alert")
+        }
+        assertTrue("исчерпан по своей классификации", budget.exhausted("dialog/alert"))
+        assertFalse("другая классификация независима", budget.exhausted("dialog/network"))
+        budget.reset()
+        assertFalse("сброс возвращает бюджет", budget.exhausted("dialog/alert"))
     }
 
     /** Прогон кейса в конкретной локали (локаль каталога берётся из Locale.getDefault). */
