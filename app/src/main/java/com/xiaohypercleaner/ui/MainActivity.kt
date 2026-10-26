@@ -752,6 +752,17 @@ private fun MainDialogsHost(
     }
     if (state.restoreFailed) {
         val failedSteps = state.restoreFailedSteps
+        val unreadableSteps = state.restoreUnreadableSteps
+        val offerRetry = state.restoreRetryOffered
+        val retryAction: (() -> Unit)? = if (offerRetry) {
+            {
+                AppLog.i(MainActivity.TAG, "restore failed dialog: retry requested")
+                vm.dismissRestoreFailed()
+                vm.restoreOptimization()
+            }
+        } else {
+            null
+        }
         InfoDialog(
             title = stringResource(R.string.restore_result_title),
             text = buildString {
@@ -767,13 +778,26 @@ private fun MainDialogsHost(
                     append("\n\n")
                     append(stringResource(R.string.restore_result_failed_hint))
                 }
+                // Без этого блока случай «только UNREADABLE» давал диалог с пустым списком.
+                if (unreadableSteps.isNotEmpty()) {
+                    append("\n\n")
+                    append(
+                        stringResource(
+                            R.string.restore_result_unreadable_list,
+                            unreadableSteps.joinToString(", ")
+                        )
+                    )
+                    append("\n\n")
+                    append(stringResource(R.string.restore_result_unreadable_hint))
+                }
             },
-            confirmText = stringResource(R.string.btn_restore),
-            onConfirm = {
-                AppLog.i(MainActivity.TAG, "restore failed dialog: retry requested")
-                vm.dismissRestoreFailed()
-                vm.restoreOptimization()
-            },
+            // Повтор предлагается только там, где он лечит: подсказка про «нет сохранённого
+            // значения» говорит про новый прогон, и кнопка «Откатить изменения» противоречила
+            // бы ей. Тогда остаётся одна кнопка «Закрыть» (confirmText = null снимает кнопку
+            // подтверждения, подпись отмены берётся из dismissText).
+            confirmText = if (offerRetry) stringResource(R.string.btn_restore) else null,
+            dismissText = stringResource(if (offerRetry) R.string.cancel else R.string.close),
+            onConfirm = retryAction,
             onDismiss = {
                 AppLog.i(MainActivity.TAG, "restore failed dialog: dismissed")
                 vm.dismissRestoreFailed()

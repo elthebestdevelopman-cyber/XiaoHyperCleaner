@@ -50,6 +50,53 @@ data class ReverseStepResult(
 )
 
 /**
+ * Триггер диалога неполного отката.
+ *
+ * [showDialog] — откат неполный: отмена пользователем, недоступный сервис Accessibility
+ * (шаги в снапшоте есть, откат не выполнялся), неподтверждённые шаги, нечитаемые шаги или
+ * провал Pro-канала.
+ *
+ * [offerRetry] — повторный откат способен помочь. Для «нет сохранённого значения» (UNREADABLE)
+ * он НЕ помогает: такие настройки менялись до того, как приложение начало сохранять исходные
+ * значения, и лечатся новым полным прогоном (см. `restore_result_unreadable_hint`). Поэтому
+ * кнопка «Откатить изменения» показывается только при [offerRetry], иначе диалог даёт «Закрыть».
+ */
+data class RestoreIncompleteDecision(
+    val showDialog: Boolean,
+    val offerRetry: Boolean
+)
+
+/**
+ * Решение по триггеру неполного отката — чистая функция (без Compose и без сервисов).
+ *
+ * Прогон `rmvpkautn`: `{APPLIED=21, UNREADABLE=1, FAILED=1}` при живом Pro-канале давал
+ * `restoreFailed=false` (старый триггер опирался на `simpleOk = okCount > 0`), и диалог
+ * неполного отката не поднимался, хотя список невосстановленных шагов был непустым.
+ *
+ * [simpleOk] лжёт в сторону успеха (`ReverseToggleRunner.run` возвращает `okCount > 0`), поэтому
+ * одного его мало; член [simpleStepsPresent] обязателен отдельно: при оффлайне Accessibility
+ * списки исходов пусты, и только он отличает «откат не выполнялся» от «откат чист».
+ */
+fun restoreIncompleteDecision(
+    canceled: Boolean,
+    simpleStepsPresent: Boolean,
+    simpleOk: Boolean,
+    failedSteps: List<String>,
+    unreadable: Int,
+    proPending: Boolean,
+    adbOk: Boolean
+): RestoreIncompleteDecision {
+    val simpleChannelFailed = simpleStepsPresent && !simpleOk
+    val proChannelFailed = proPending && !adbOk
+    val showDialog = canceled || simpleChannelFailed || failedSteps.isNotEmpty() ||
+        unreadable > 0 || proChannelFailed
+    // Повтор предлагается по тем же поводам, КРОМЕ нечитаемых шагов: их возврат невозможен
+    // в принципе, и «Откатить изменения» противоречила бы подсказке диалога.
+    val offerRetry = canceled || simpleChannelFailed || failedSteps.isNotEmpty() || proChannelFailed
+    return RestoreIncompleteDecision(showDialog, offerRetry)
+}
+
+/**
  * Контекст отката для [SimpleRunner]: снимок `checked_before` (главные ключи `<stepId>`
  * и ключи доп. целей `<stepId>#extra:<подпись>`) и приёмник исходов доп. целей.
  *

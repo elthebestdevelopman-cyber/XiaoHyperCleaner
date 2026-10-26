@@ -14,6 +14,7 @@ import com.xiaohypercleaner.service.ChainFlags
 import com.xiaohypercleaner.service.OverlayController
 import com.xiaohypercleaner.service.ReverseOutcome
 import com.xiaohypercleaner.service.ReverseStepResult
+import com.xiaohypercleaner.service.restoreIncompleteDecision
 import com.xiaohypercleaner.ui.MainUiState
 import com.xiaohypercleaner.util.AppLog
 import com.xiaohypercleaner.util.OverlayPermissionProbe
@@ -575,18 +576,32 @@ class ProFlowController(
 
                 prefs.clearSimpleToggledSteps()
                 prefs.setHiddenSettingsApplied(false)
+                // Триггер диалога неполного отката — чистое решение (см.
+                // [restoreIncompleteDecision]): `simpleOk` возвращает `okCount > 0`, поэтому
+                // прогон 21/23 с FAILED=1 и UNREADABLE=1 не поднимал диалог при живом Pro-канале
+                // (прогон rmvpkautn). Повтор предлагается только там, где он лечит.
+                val decision = restoreIncompleteDecision(
+                    canceled = restoreCanceled,
+                    simpleStepsPresent = simpleSteps.isNotEmpty(),
+                    simpleOk = simpleOk,
+                    failedSteps = restoreFailedSteps,
+                    unreadable = restoreUnreadable,
+                    proPending = proPending,
+                    adbOk = adbOk
+                )
                 update {
                     it.copy(
                         isWorking = false,
                         isOptimized = false,
-                        // Провал — только по каналу, который реально был нужен; отмена
-                        // пользователем тоже не «успех».
-                        restoreFailed = restoreCanceled ||
-                            (simpleSteps.isNotEmpty() && !simpleOk) ||
-                            (proPending && !adbOk),
-                        // Список невосстановленных шагов идёт в диалог: раньше экран
+                        restoreFailed = decision.showDialog,
+                        // Списки невосстановленных шагов идут в диалог: раньше экран
                         // неполного отката был тупиком с одной кнопкой «закрыть».
-                        restoreFailedSteps = restoreFailedSteps
+                        restoreFailedSteps = if (decision.showDialog) restoreFailedSteps else emptyList(),
+                        restoreUnreadableSteps =
+                            if (decision.showDialog) restoreUnreadableSteps else emptyList(),
+                        // «Нет сохранённого значения» повтором не лечится: кнопка повтора
+                        // показывается только когда решение её разрешает.
+                        restoreRetryOffered = decision.offerRetry
                     )
                 }
             } catch (e: CancellationException) {
@@ -597,7 +612,17 @@ class ProFlowController(
                 throw e
             } catch (e: Exception) {
                 AppLog.e(TAG, "restore failed: ${e.message}", e)
-                update { it.copy(isWorking = false, restoreFailed = true) }
+                // Исключение — неполный откат без разобранных исходов: списки прошлого отката
+                // в диалог не тащим, повтор предлагаем (та же политика, что у решения).
+                update {
+                    it.copy(
+                        isWorking = false,
+                        restoreFailed = true,
+                        restoreFailedSteps = emptyList(),
+                        restoreUnreadableSteps = emptyList(),
+                        restoreRetryOffered = true
+                    )
+                }
             } finally {
                 OverlayController.setOnRestoreCancel(null)
             }

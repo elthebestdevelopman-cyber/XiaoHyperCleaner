@@ -243,6 +243,21 @@ data class MainUiState(
      */
     val restoreFailedSteps: List<String> = emptyList(),
 
+    /**
+     * Шаги без сохранённого значения (`UNREADABLE` в откате): их возврат невозможен, лечится
+     * новым полным прогоном. Отдельный блок диалога — иначе случай «только UNREADABLE» давал
+     * диалог с пустым списком и кнопкой повтора, которая таким шагам не помогает.
+     */
+    val restoreUnreadableSteps: List<String> = emptyList(),
+
+    /**
+     * Предлагать ли повторный откат (кнопка `btn_restore`). false — повтор не лечит
+     * (единственный повод в этом случае — нечитаемые шаги), диалог даёт одну кнопку «Закрыть».
+     * По умолчанию true: ветка, не прошедшая через решение (исключение в откате), обязана
+     * оставить пользователю повтор.
+     */
+    val restoreRetryOffered: Boolean = true,
+
     /** Диалог уведомления о европейском регионе (EEA / GDPR) */
     val showEeaNoticeDialog: Boolean = false,
     val eeaRegionName: String = ""

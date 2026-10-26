@@ -432,4 +432,74 @@ class ReverseRollbackTest {
         assertEquals("прогресс после отмены не двигается", 0, progress.size)
         assertEquals("остаток отката после отмены не запускается", listOf("a"), runCalls.map { it.id })
     }
+
+    // ─── Триггер диалога неполного отката ────────────────────────────────────────
+
+    /** Решение по триггеру без обвязки: значения по умолчанию — успешный откат. */
+    private fun incomplete(
+        canceled: Boolean = false,
+        simpleStepsPresent: Boolean = true,
+        simpleOk: Boolean = true,
+        failedSteps: List<String> = emptyList(),
+        unreadable: Int = 0,
+        proPending: Boolean = false,
+        adbOk: Boolean = true
+    ): RestoreIncompleteDecision = restoreIncompleteDecision(
+        canceled = canceled,
+        simpleStepsPresent = simpleStepsPresent,
+        simpleOk = simpleOk,
+        failedSteps = failedSteps,
+        unreadable = unreadable,
+        proPending = proPending,
+        adbOk = adbOk
+    )
+
+    @Test
+    fun `failed and unreadable steps raise the dialog with retry while the pro channel is alive`() {
+        // Прогон rmvpkautn: {APPLIED=21, UNREADABLE=1, FAILED=1}, Pro-канал жив. Старый триггер
+        // (`simpleOk = okCount > 0`) давал false — диалог неполного отката не поднимался.
+        val decision = incomplete(failedSteps = listOf("Карусель экрана блокировки"), unreadable = 1)
+        assertTrue("неполный откат обязан поднимать диалог", decision.showDialog)
+        assertTrue("неподтверждённые шаги лечатся повтором", decision.offerRetry)
+    }
+
+    @Test
+    fun `fully restored rollback raises no dialog`() {
+        val decision = incomplete(proPending = true, adbOk = true)
+        assertFalse("чистый откат — молчание", decision.showDialog)
+        assertFalse("повтор не предлагается", decision.offerRetry)
+    }
+
+    @Test
+    fun `offline accessibility with pending steps raises the dialog with retry`() {
+        // Списки исходов при оффлайне пусты: без члена «шаги есть, а канал не сработал» диалог
+        // не поднялся бы вовсе, хотя откат не выполнялся.
+        val decision = incomplete(simpleOk = false)
+        assertTrue("откат не выполнялся — диалог обязателен", decision.showDialog)
+        assertTrue("повтор имеет смысл: сервис может вернуться", decision.offerRetry)
+    }
+
+    @Test
+    fun `unreadable only rollback raises the dialog without retry`() {
+        // D1: подсказка `restore_result_unreadable_hint` говорит «повторный откат не поможет»,
+        // поэтому кнопка «Откатить изменения» здесь не показывается — остаётся «Закрыть».
+        val decision = incomplete(unreadable = 1)
+        assertTrue("нечитаемые шаги — неполный откат", decision.showDialog)
+        assertFalse("повтор не лечит нечитаемые шаги", decision.offerRetry)
+    }
+
+    @Test
+    fun `unreadable steps with a failed pro channel keep the retry`() {
+        // Снапшот Pro сохранён: повтор имеет смысл, когда Shizuku/ADB поднимется.
+        val decision = incomplete(unreadable = 1, proPending = true, adbOk = false)
+        assertTrue("диалог поднимается", decision.showDialog)
+        assertTrue("повтор предлагается из-за Pro-канала", decision.offerRetry)
+    }
+
+    @Test
+    fun `canceled rollback raises the dialog with retry`() {
+        val decision = incomplete(canceled = true)
+        assertTrue("отмена пользователем — неполный откат", decision.showDialog)
+        assertTrue("прерванный откат можно повторить", decision.offerRetry)
+    }
 }
