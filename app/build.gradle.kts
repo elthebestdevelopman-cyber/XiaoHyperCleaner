@@ -13,6 +13,17 @@ android {
     // необязательный XHC_KEY_ALIAS (по умолчанию xiaohypercleaner).
     val ownerKeystore = System.getenv("XHC_KEYSTORE_PATH")
         ?.takeIf { it.isNotBlank() && file(it).exists() }
+    // Молчаливый откат на debug-ключ — ловушка: такой APK нельзя поставить поверх
+    // owner-подписанной сборки (INSTALL_FAILED_UPDATE_INCOMPATIBLE), а в логе об этом ни слова.
+    // Предупреждение печатается всегда, XHC_REQUIRE_OWNER_KEY=1 превращает его в ошибку.
+    if (ownerKeystore == null) {
+        val requireOwner = System.getenv("XHC_REQUIRE_OWNER_KEY")
+            .orEmpty().let { it == "1" || it.equals("true", ignoreCase = true) }
+        val message = "signing: owner keystore NOT used (XHC_KEYSTORE_PATH=" +
+            "${System.getenv("XHC_KEYSTORE_PATH") ?: "<unset>"}) — APK будет подписан " +
+            "DEBUG-ключом и не установится поверх owner-сборки"
+        if (requireOwner) error(message) else logger.warn(message)
+    }
     signingConfigs {
         if (ownerKeystore != null) {
             create("owner") {
