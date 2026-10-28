@@ -328,9 +328,11 @@ object ConsentWallHandler {
         val screenText = NodeTree.collectText(root)
         val alertDialog = isAlertDialog(root)
 
-        // Подписи кнопочных узлов нужны классификатору, чтобы опознать СВОЙ confirm-диалог
-        // по кнопке, а не по подстроке в тексте всего экрана (C4/R2-6).
-        val confirmButtonTexts = dialogButtonTexts(root)
+        // Кнопочные узлы нужны дважды: подписи — чтобы опознать СВОЙ confirm-диалог по
+        // кнопке, а не по подстроке в тексте всего экрана (C4/R2-6); id — чтобы диалог-
+        // заглушка без подписи («tv_ok» Mi Music) закрывался по устойчивому id (П-6).
+        val dialogButtons = dialogButtons(root)
+        val confirmButtonTexts = dialogButtons.labels
 
         val action = classify(
             screenText = screenText,
@@ -342,7 +344,9 @@ object ConsentWallHandler {
             alertDialog = alertDialog,
             stepLabels = stepLabels,
             allowWelcome = allowWelcome,
-            confirmButtonTexts = confirmButtonTexts
+            confirmButtonTexts = confirmButtonTexts,
+            dismissButtonLabels = dialogButtons.labels,
+            dismissButtonIds = dialogButtons.ids
         )
         if (action == null) {
             recycle(root)
@@ -530,7 +534,14 @@ object ConsentWallHandler {
          * «свой» confirm-диалог шага опознаётся по его КНОПКЕ, а не по подстроке в тексте
          * всего экрана — та же фраза встречается в описаниях чужих экранов (C4/R2-6).
          */
-        confirmButtonTexts: List<String> = emptyList()
+        confirmButtonTexts: List<String> = emptyList(),
+        /**
+         * Подписи кнопочных узлов для правила 3 (П-6): разрешение тапа по диалогу-заглушке
+         * даёт только кнопочный узел, а не текстовый маркер стены.
+         */
+        dismissButtonLabels: List<String> = emptyList(),
+        /** id кнопочных узлов: закрытие по устойчивому id, когда подписи в локали нет. */
+        dismissButtonIds: List<String> = emptyList()
     ): DialogAction? {
         if (ownsDialog(confirmButtonTexts, stepConfirmTexts)) return null
 
@@ -649,9 +660,23 @@ object ConsentWallHandler {
         //    dismiss применяем только когда владелец диалога — пакет шага либо текст
         //    короткий (настоящий диалог), либо владелец неизвестен.
         val foreignScreen = ownerPackage != null && !appOwned && !shortDialog
-        if (!alertDialog && dismissTexts.isNotEmpty() && !foreignScreen &&
-            dismissDialogVisible(screenText, dismissTexts, dismissMarkers)
-        ) {
+        // Разрешение тапа даёт ТОЛЬКО кнопочный узел (П-6): `dismissMarkers` — признак ТИПА
+        // стены (уровень экрана), а страничные «Отмена»/«Закрыть» (реклама, политика,
+        // карусель) диалогом не являются. Раньше такой экран классифицировался, кнопка не
+        // находилась, и опрос жёг `not_found`/`not_found_budget` (прогон rmvseehl4).
+        val dismissProof = if (!alertDialog && dismissTexts.isNotEmpty() && !foreignScreen) {
+            dismissEvidence(
+                screenText = screenText,
+                buttonLabels = dismissButtonLabels,
+                buttonIds = dismissButtonIds,
+                dismissTexts = dismissTexts,
+                dismissMarkers = dismissMarkers,
+                dismissCloseIds = SemanticCatalog.dismissCloseIds()
+            )
+        } else {
+            DismissEvidence.NONE
+        }
+        if (dismissProof == DismissEvidence.BUTTON) {
             return DialogAction(
                 kind = "dismiss",
                 decision = "closed",
@@ -901,8 +926,18 @@ object ConsentWallHandler {
         }
 
     /** Подписи кнопочных узлов экрана: id `button1`/`button2`/`button3` либо класс Button. */
-    private fun dialogButtonTexts(root: AccessibilityNodeInfo): List<String> {
+    /** Кнопочные узлы экрана: подписи и id (id — для кнопок без подписи, `tv_ok` Mi Music). */
+    private data class DialogButtons(val labels: List<String>, val ids: List<String>)
+
+    /**
+     * Кнопочные узлы одним обходом: `button1`/`button2`/`button3` либо класс Button дают
+     * подпись; кликабельный узел с id из `dismissCloseIds` годится как цель закрытия по
+     * устойчивому id (подпись «OK» может отсутствовать в локали или меняться).
+     */
+    private fun dialogButtons(root: AccessibilityNodeInfo): DialogButtons {
+        val closeIds = SemanticCatalog.dismissCloseIds()
         val labels = ArrayList<String>()
+        val ids = ArrayList<String>()
         NodeTree.findAllInTree(root, predicate = { node ->
             val id = viewId(node)
             val isButton = id.endsWith("button1") || id.endsWith("button2") ||
@@ -912,10 +947,15 @@ object ConsentWallHandler {
                 val label = node.text?.toString()?.takeIf { it.isNotBlank() }
                     ?: node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
                 if (label != null) labels.add(label)
+                if (id.isNotEmpty()) ids.add(id)
+            } else if (id.isNotEmpty() && node.isClickable &&
+                closeIds.any { id.endsWith(it, ignoreCase = true) }
+            ) {
+                ids.add(id)
             }
             false
         })
-        return labels
+        return DialogButtons(labels, ids)
     }
 
     /**
@@ -938,14 +978,29 @@ object ConsentWallHandler {
         return text
     }
 
-    private fun dismissDialogVisible(
+    /**
+     * Доказательство диалога-заглушки (П-6). [BUTTON] — токен закрытия стоит на кнопочном
+     * узле либо у кликабельного узла id из `dismissCloseIds`; [TEXT_ONLY] — признак есть
+     * только в тексте экрана (страничные «Отмена»/«Закрыть» диалогом не являются);
+     * [NONE] — признаков нет. Разрешением на тап служит только [BUTTON].
+     */
+    internal enum class DismissEvidence { NONE, TEXT_ONLY, BUTTON }
+
+    internal fun dismissEvidence(
         screenText: String,
+        buttonLabels: List<String>,
+        buttonIds: List<String>,
         dismissTexts: List<String>,
-        dismissMarkers: List<String>
-    ): Boolean {
-        if (markerHit(screenText, dismissMarkers)) return true
-        // «Нет, спасибо»/«Понятно» сами по себе — маркер диалога-заглушки.
-        return dismissTexts.any { token -> matchesDismissToken(screenText, token) }
+        dismissMarkers: List<String>,
+        dismissCloseIds: List<String>
+    ): DismissEvidence {
+        val buttonHit = dismissTexts.any { token ->
+            buttonLabels.any { label -> matchesDismissToken(label, token) }
+        } || dismissCloseIds.any { id -> buttonIds.any { it.endsWith(id, ignoreCase = true) } }
+        if (buttonHit) return DismissEvidence.BUTTON
+        val textHit = markerHit(screenText, dismissMarkers) ||
+            dismissTexts.any { token -> matchesDismissToken(screenText, token) }
+        return if (textHit) DismissEvidence.TEXT_ONLY else DismissEvidence.NONE
     }
 
     /**

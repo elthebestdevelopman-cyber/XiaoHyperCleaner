@@ -533,10 +533,12 @@ class ConsentWallTest {
         // кнопка `tv_ok` (+OK). Крестика нет, подпись локализуется — закрываем по id
         // (прогон rmuoaz4jm: диалог висел, шаг уходил not_applicable).
         withLocale("ru") {
-            val node = wallScreen(
-                "Вернуться Аккаунт и настройки Показывать рекламу Отзыв согласия " +
-                    "Ярлыки функций доступны сейчас",
-                "OK"
+            val node = container(
+                screen(
+                    "Вернуться Аккаунт и настройки Показывать рекламу Отзыв согласия " +
+                        "Ярлыки функций доступны сейчас"
+                ),
+                dialogNode("com.miui.player:id/tv_ok", "OK", clickable = true)
             )
             Mockito.`when`(service.rootInActiveWindow).thenReturn(node)
             // Кнопка есть в дереве: боевой мост найдёт её по id.
@@ -891,29 +893,41 @@ class ConsentWallTest {
     }
 
     @Test
-    fun `network error dialog is dismissed inside the step loop`() = runTest {
-        val node = screen("Network error occurred")
-        Mockito.`when`(service.rootInActiveWindow).thenReturn(node)
+    fun `network error dialog is dismissed only through its button node`() = runTest {
+        // П-6: текстовый маркер стены — признак типа, а не разрешение тапа. Диалог
+        // закрывается кнопочным узлом; без узла экран диалогом не считается.
+        withLocale("ru") {
+            val node = container(
+                screen("Произошла ошибка сети. Повторите попытку позже."),
+                dialogNode("android:id/button1", "Понятно", clickable = true)
+            )
+            Mockito.`when`(service.rootInActiveWindow).thenReturn(node)
 
-        val outcome = ConsentWallHandler.handleOnce(service, bridge, "browser_sys")
+            val outcome = ConsentWallHandler.handleOnce(service, bridge, "browser_sys")
 
-        assertTrue("диалог-заглушка закрыт", outcome.handled)
-        assertEquals("dismiss", outcome.kind)
-        assertTrue(
-            "тапнули кнопку закрытия диалога",
-            tappedTexts.any { it in SemanticCatalog.dismissTexts() }
-        )
+            assertTrue("диалог-заглушка закрыт", outcome.handled)
+            assertEquals("dismiss", outcome.kind)
+            assertTrue(
+                "тапнули кнопку закрытия диалога",
+                tappedTexts.any { it in SemanticCatalog.dismissTexts() }
+            )
+        }
     }
 
     @Test
     fun `no thanks dialog after carousel toggle is dismissed`() = runTest {
-        val node = screen("No, thanks")
-        Mockito.`when`(service.rootInActiveWindow).thenReturn(node)
+        withLocale("ru") {
+            val node = container(
+                screen("Нет, спасибо"),
+                dialogNode("android:id/button2", "Нет, спасибо", clickable = true)
+            )
+            Mockito.`when`(service.rootInActiveWindow).thenReturn(node)
 
-        val outcome = ConsentWallHandler.handleOnce(service, bridge, "carousel")
+            val outcome = ConsentWallHandler.handleOnce(service, bridge, "carousel")
 
-        assertTrue(outcome.handled)
-        assertEquals("dismiss", outcome.kind)
+            assertTrue(outcome.handled)
+            assertEquals("dismiss", outcome.kind)
+        }
     }
 
     @Test
@@ -1327,7 +1341,8 @@ class ConsentWallTest {
                 stepId = "appvault_services",
                 stepConfirmTexts = emptyList(),
                 stepConsentTexts = emptyList(),
-                alertDialog = false
+                alertDialog = false,
+                dismissButtonLabels = listOf("Отмена")
             )
             assertEquals("выбор получателя — диалог-заглушка", "dismiss", action?.kind)
             assertEquals("closed", action?.decision)
@@ -1382,7 +1397,8 @@ class ConsentWallTest {
                 stepId = "browser_sys",
                 stepConfirmTexts = emptyList(),
                 stepConsentTexts = emptyList(),
-                alertDialog = false
+                alertDialog = false,
+                dismissButtonLabels = listOf("Пропуск")
             )
             assertEquals("стена мастера закрывается «Пропуском» (dismiss-путь)", "dismiss", action?.kind)
             assertEquals("closed", action?.decision)
@@ -1454,7 +1470,8 @@ class ConsentWallTest {
                 stepId = "cleaner",
                 stepConfirmTexts = emptyList(),
                 stepConsentTexts = emptyList(),
-                alertDialog = false
+                alertDialog = false,
+                dismissButtonLabels = listOf("Понятно")
             )
             assertEquals("dismiss", withoutMarkers?.kind)
             assertFalse(
@@ -1470,13 +1487,114 @@ class ConsentWallTest {
                 stepId = "browser_sys",
                 stepConfirmTexts = emptyList(),
                 stepConsentTexts = emptyList(),
-                alertDialog = false
+                alertDialog = false,
+                dismissButtonLabels = listOf("Понятно")
             )
             assertEquals("dismiss", withMarkers?.kind)
             assertTrue(
                 "промо-стена с маркерами стены сохраняет fallback",
                 withMarkers?.allowWelcomeFallback == true
             )
+        }
+    }
+
+    @Test
+    fun `dismiss evidence needs a button node - page level cancel text is not a dialog`() = runTest {
+        withLocale("ru") {
+            val evidence = ConsentWallHandler.dismissEvidence(
+                screenText = "Рекомендуем посмотреть Закрыть Отмена Политика конфиденциальности",
+                buttonLabels = emptyList(),
+                buttonIds = emptyList(),
+                dismissTexts = SemanticCatalog.dismissTexts(),
+                dismissMarkers = SemanticCatalog.dismissMarkers(),
+                dismissCloseIds = SemanticCatalog.dismissCloseIds()
+            )
+            assertEquals("страничный текст без кнопки — не диалог", "TEXT_ONLY", evidence.name)
+        }
+    }
+
+    @Test
+    fun `dismiss evidence accepts a close token on a button node`() = runTest {
+        withLocale("ru") {
+            val evidence = ConsentWallHandler.dismissEvidence(
+                screenText = "Произошла ошибка сети. Повторите попытку позже.",
+                buttonLabels = listOf("Понятно"),
+                buttonIds = emptyList(),
+                dismissTexts = SemanticCatalog.dismissTexts(),
+                dismissMarkers = SemanticCatalog.dismissMarkers(),
+                dismissCloseIds = SemanticCatalog.dismissCloseIds()
+            )
+            assertEquals("кнопка «Понятно» — доказательство", "BUTTON", evidence.name)
+        }
+    }
+
+    @Test
+    fun `dismiss evidence accepts a clickable close id without a label`() = runTest {
+        withLocale("ru") {
+            val evidence = ConsentWallHandler.dismissEvidence(
+                screenText = "Произошла ошибка сети. Повторите попытку позже.",
+                buttonLabels = emptyList(),
+                buttonIds = listOf("com.miui.player:id/tv_ok"),
+                dismissTexts = SemanticCatalog.dismissTexts(),
+                dismissMarkers = SemanticCatalog.dismissMarkers(),
+                dismissCloseIds = SemanticCatalog.dismissCloseIds()
+            )
+            assertEquals("id tv_ok — доказательство без подписи", "BUTTON", evidence.name)
+        }
+    }
+
+    @Test
+    fun `short close token inside a word is not button evidence`() = runTest {
+        withLocale("ru") {
+            val evidence = ConsentWallHandler.dismissEvidence(
+                screenText = "Очистка Facebook",
+                buttonLabels = listOf("Facebook"),
+                buttonIds = emptyList(),
+                dismissTexts = SemanticCatalog.dismissTexts(),
+                dismissMarkers = SemanticCatalog.dismissMarkers(),
+                dismissCloseIds = SemanticCatalog.dismissCloseIds()
+            )
+            assertTrue(
+                "«OK» внутри «Facebook» не совпадает целым словом: ${evidence.name}",
+                evidence != ConsentWallHandler.DismissEvidence.BUTTON
+            )
+        }
+    }
+
+    @Test
+    fun `page text without a button node is not a dismiss dialog`() = runTest {
+        // П-6 (прогон rmvseehl4): `dismiss cause=network not_found` на carousel/appvault —
+        // страничный текст без кнопочного узла больше не классифицируется диалогом.
+        withLocale("ru") {
+            val node = container(screen("Популярное сегодня Закрыть Отмена Подробнее"))
+            Mockito.`when`(service.rootInActiveWindow).thenReturn(node)
+
+            val outcome = ConsentWallHandler.handleOnce(service, bridge, "carousel")
+
+            assertFalse("текстовый экран без кнопки — не диалог", outcome.handled)
+            assertEquals("диалога нет", "no_dialog", outcome.decision)
+        }
+    }
+
+    @Test
+    fun `close button without a label is tapped by its stable id`() = runTest {
+        withLocale("ru") {
+            val closeNode = Mockito.mock(AccessibilityNodeInfo::class.java)
+            Mockito.`when`(closeNode.viewIdResourceName).thenReturn("com.miui.player:id/tv_ok")
+            Mockito.`when`(closeNode.isClickable).thenReturn(true)
+            Mockito.`when`(closeNode.childCount).thenReturn(0)
+            val node = container(
+                screen("Произошла ошибка сети. Повторите попытку позже."),
+                closeNode
+            )
+            Mockito.`when`(service.rootInActiveWindow).thenReturn(node)
+            knownIds.add("tv_ok")
+
+            val outcome = ConsentWallHandler.handleOnce(service, bridge, "music_sys")
+
+            assertTrue("диалог закрыт", outcome.handled)
+            assertEquals("dismiss", outcome.kind)
+            assertTrue("закрытие по id tv_ok: $tappedIds", tappedIds.any { it == "tv_ok" })
         }
     }
 }
