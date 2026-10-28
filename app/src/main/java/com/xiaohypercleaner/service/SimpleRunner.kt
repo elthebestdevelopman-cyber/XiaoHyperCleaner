@@ -1742,7 +1742,12 @@ class SimpleRunner(private val service: AdbEnablerService) {
                     // Рантайм-резолв: нерезолвящийся вход не повторяется (D3, прогон rmvgvhbzu).
                     entryResolvable = entryResolvable,
                     // Вход в нейтральное окно: повтор не меняет экран (см. выше).
-                    entryLeadsToNeutral = entryLeadsToNeutral
+                    entryLeadsToNeutral = entryLeadsToNeutral,
+                    // Пакет шага уже на переднем плане без модального окна поверх: повтор
+                    // входа экран не изменит (прогон rmvseehl4: music_sys — три повтора при
+                    // открытом плеере, затем attempts_exhausted). Предикат ленивый: форвард
+                    // за чтение окна не платит.
+                    packageInFocus = { isStepPackageCleanlyInFocus(step) }
                 )
                 // Нейтральное окно фиксируем один раз на шаг: причина видна и в логе, и в DIAG.
                 if (decision.neutralWindow && !neutralLogged) {
@@ -1772,6 +1777,23 @@ class SimpleRunner(private val service: AdbEnablerService) {
                                     (decision.stopReason?.let { " reason=$it" } ?: "")
                             )
                         }
+                        break
+                    }
+                    ReverseEntryAction.SKIP_ENTRY_FOREGROUND -> {
+                        // Не попытка: счётчик не растёт, бюджет входа не тратится (контракт
+                        // ReverseEntryDecision.attempt — «для действий без повтора остаётся
+                        // прежним»). Сразу к уровням.
+                        AppLog.i(
+                            TAG,
+                            "reverse_reentry_skipped reason=already_foreground " +
+                                "screen=${activePackage() ?: "-"} step=${step.id} " +
+                                "budget=${remainingBudgetMs()}ms"
+                        )
+                        StepDiagnostics.note(
+                            step.id,
+                            "DRILL",
+                            "reverse_reentry_skipped reason=already_foreground"
+                        )
                         break
                     }
                     ReverseEntryAction.FAIL_SCREEN_NOT_REACHED -> {
@@ -2361,6 +2383,11 @@ class SimpleRunner(private val service: AdbEnablerService) {
             val rect = Rect().also { candidate.getBoundsInScreen(it) }
             val nodeId = candidate.viewIdResourceName ?: ""
             val nodeBounds = "[${rect.left},${rect.top},${rect.right},${rect.bottom}]"
+            // Цель тапа может переехать: узел без resource-id привязан к координатам/тексту, и
+            // после открытия дроуэра/меню повтор по кэшированному узлу бьёт в пустоту (прогон
+            // rmvseehl4: music_sys — `retry_same_node id=` ×2, экран не менялся).
+            var target = candidate
+            var targetRect = rect
             // Один и тот же узел пробуется повторами (те же bounds/id), и только после
             // исчерпания повторов берётся следующий кандидат: иначе «ретрай» уходит на
             // соседний элемент — прогон rmumuqr53: повтор ударил по action_tabs и открыл
@@ -2375,17 +2402,42 @@ class SimpleRunner(private val service: AdbEnablerService) {
                     )
                     StepDiagnostics.note(step.id, "DRILL", "retry_same_node id=$nodeId retry=$retry")
                 }
+                // Пустой resource-id → узел перечитывается перед повтором (re-anchor по bounds):
+                // непустой id переживает смену экрана, повтор идёт по кэшированному узлу.
+                if (needsReanchorBeforeRetry(retry, nodeId)) {
+                    val revived = run {
+                        val root = service.rootInActiveWindow ?: return@run null
+                        val found = NodeTree.findAllInTree(root, predicate = { n ->
+                            val r = Rect().also { n.getBoundsInScreen(it) }
+                            r == targetRect
+                        })
+                        val first = found.firstOrNull()
+                        found.forEach { n -> if (n !== first) recycleNode(n) }
+                        recycleNode(root)
+                        first
+                    }
+                    if (revived != null) {
+                        if (target !== candidate) recycleNode(target)
+                        target = revived
+                        targetRect = Rect().also { target.getBoundsInScreen(it) }
+                        AppLog.i(
+                            TAG,
+                            "drill: re-anchor node id= bounds=$nodeBounds step=${step.id}"
+                        )
+                        StepDiagnostics.note(step.id, "DRILL", "reanchor_node bounds=$nodeBounds")
+                    }
+                }
                 // База для проверки «экран сменился» — текст НЕПОСРЕДСТВЕННО перед тапом:
                 // screenText снят до прокруток поиска кандидатов, и один только скролл давал
                 // ложное «уровень пройден» (ux_program: прокрутили главный список Настроек
                 // вместо тапа, шаг ушёл искать тумблер и падал switch_not_found, прогон rmubgvwm5).
                 val beforeTapText = currentScreenText()
-                val tapped = tapNode(candidate)
+                val tapped = tapNode(target)
                 if (tapped && levelLanded(step.id, nextTexts, beforeTapText)) {
                     landed = true
                     break
                 }
-                if (tapAt(rect.centerX(), rect.centerY())) {
+                if (tapAt(targetRect.centerX(), targetRect.centerY())) {
                     // Отдельная пауза не нужна: [levelLanded] сам опрашивает переход
                     // (следующий уровень ИЛИ смена экрана) до [DRILL_LANDED_WAIT_MS].
                     if (levelLanded(step.id, nextTexts, beforeTapText)) {
@@ -2394,6 +2446,7 @@ class SimpleRunner(private val service: AdbEnablerService) {
                     }
                 }
             }
+            if (target !== candidate) recycleNode(target)
             recycleNode(candidate)
             if (landed) return true
         }
@@ -2435,6 +2488,15 @@ class SimpleRunner(private val service: AdbEnablerService) {
         lastLevelRetryClaimed = true
         return true
     }
+
+    /**
+     * Нужен ли re-anchor узла перед повтором дрели: только при ПУСТОМ resource-id — такой узел
+     * привязан к координатам/тексту и переезжает при открытии дроуэра/меню (прогон rmvseehl4:
+     * music_sys — `retry_same_node id=` ×2 по неизменному экрану). Непустой id переживает смену
+     * экрана, поэтому перечитывание дерева было бы лишним. internal — для тестов.
+     */
+    internal fun needsReanchorBeforeRetry(retry: Int, nodeId: String): Boolean =
+        retry > 0 && nodeId.isEmpty()
 
     /**
      * Уровень пройден: виден следующий уровень ЛИБО экран фактически сменился.
@@ -4038,6 +4100,26 @@ class SimpleRunner(private val service: AdbEnablerService) {
             if (area > maxArea) maxArea = area
         }
         return maxArea > 0L && activeArea * 4L < maxArea
+    }
+
+    /**
+     * Пакет шага на переднем плане И поверх нет модального окна: активный корень принадлежит
+     * пакетам шага ([stepPackagesFor]: launchPackage + requiredPackages), это не alert-диалог
+     * (`ConsentWallHandler.isAlertDialog`) и не крошечное модальное окно ([isTinyActiveWindow]).
+     *
+     * [isForeignWindowFor] для этой проверки не годится: он объявляет своими Настройки, лаунчеры
+     * MIUI и системные поверхности, поэтому диалог над плеером прошёл бы как «не чужой».
+     * Смысловой аналог — [ExtraReanchorAction.REANCHOR] («приложение в фокусе, экран не
+     * подтверждён»). Только откат: зовётся ленивым предикатом решения входа.
+     */
+    private fun isStepPackageCleanlyInFocus(step: SimpleSteps.Step): Boolean {
+        val root = service.rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString()
+        val alert = ConsentWallHandler.isAlertDialog(root)
+        recycleNode(root)
+        if (alert || pkg == null) return false
+        if (!stepPackagesFor(step).any { it.equals(pkg, ignoreCase = true) }) return false
+        return !isTinyActiveWindow()
     }
 
     /**

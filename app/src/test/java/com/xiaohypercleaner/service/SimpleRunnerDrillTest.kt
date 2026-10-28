@@ -917,4 +917,24 @@ class SimpleRunnerDrillTest {
         assertTrue("кнопка ⚙ тапнута один раз: $gearTaps", gearTaps == 1)
         assertTrue("карточка не тапалась: $cardTaps", cardTaps == 0)
     }
+
+    @Test
+    fun `retry of a node without resource-id re-anchors before the tap`() {
+        // Прогон rmvseehl4: music_sys — `retry_same_node id=` ×2 на неизменном экране;
+        // узел без id привязан к координатам и переезжает при открытии дроуэра/меню.
+        assertTrue("пустой id требует re-anchor", runner.needsReanchorBeforeRetry(1, ""))
+    }
+
+    @Test
+    fun `retry of a node with a resource-id uses the cached node`() {
+        assertFalse(
+            "непустой id переживает смену экрана — перечитывание лишнее",
+            runner.needsReanchorBeforeRetry(1, "com.miui.player:id/tv_ok")
+        )
+    }
+
+    @Test
+    fun `first attempt never re-anchors`() {
+        assertFalse("первый тап идёт без перечитывания", runner.needsReanchorBeforeRetry(0, ""))
+    }
 }

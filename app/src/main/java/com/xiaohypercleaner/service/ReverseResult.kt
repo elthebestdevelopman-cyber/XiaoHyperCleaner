@@ -146,6 +146,13 @@ enum class ReverseEntryAction {
      */
     DRILL_FROM_NEUTRAL,
 
+    /**
+     * Пакет шага уже на переднем плане и поверх нет модального окна: повтор входа экран не
+     * изменит — бурим текущий экран. Не попытка: [ReverseEntryDecision.attempt] не растёт
+     * (прогон rmvseehl4: music_sys — три повтора при уже открытом плеере, затем потолок).
+     */
+    SKIP_ENTRY_FOREGROUND,
+
     /** Повторный вход не привёл шаг на его экран: честный провал вместо `low_confidence`. */
     FAIL_SCREEN_NOT_REACHED
 }
@@ -303,6 +310,9 @@ object ReverseExtras {
      * 4. чужое окно, повторов больше нет → [ReverseEntryAction.FAIL_SCREEN_NOT_REACHED]
      *    (причина: сначала нерезолвящийся вход, затем потолок, затем бюджет).
      *
+     * Между пунктами 2 и 3: пакет шага уже на переднем плане без модального окна поверх →
+     * [ReverseEntryAction.SKIP_ENTRY_FOREGROUND] — бурим текущий экран, попытка не тратится.
+     *
      * [hasIntents] — статический признак плана (`step.intents` непустой), [entryResolvable] —
      * результат рантайм-резолва кандидатов: источники разные, поэтому параметры живут раздельно.
      * Ветка `!hasIntents` остаётся первой, иначе нейтральное окно потеряло бы токен причины.
@@ -332,7 +342,13 @@ object ReverseExtras {
         immediateEntryDone: Boolean,
         budgetAboveReserveMs: Long,
         entryResolvable: Boolean = true,
-        entryLeadsToNeutral: Boolean = false
+        entryLeadsToNeutral: Boolean = false,
+        /**
+         * Ленивый предикат «пакет шага на переднем плане без модального окна поверх»
+         * (`SimpleRunner.isStepPackageCleanlyInFocus`). Зовётся только в нейтральной ветке
+         * после немедленного входа, поэтому форвард не платит за чтение окна.
+         */
+        packageInFocus: () -> Boolean = { false }
     ): ReverseEntryDecision = when {
         !reverse || onStepScreen() ->
             ReverseEntryDecision(ReverseEntryAction.CONTINUE_DRILL, neutralWindow = false)
@@ -360,6 +376,15 @@ object ReverseExtras {
                 ReverseEntryAction.CONTINUE_DRILL,
                 neutralWindow = true,
                 stopReason = REASON_ENTRY_NEUTRAL
+            )
+            // Пакет шага уже на переднем плане (диалога поверх нет): экран шага откроется
+            // бурением, повтор входа лишь жжёт попытки и бюджет. Ниже гейтов attempts/бюджета
+            // намеренно: их токены причин относятся к повторам, а здесь повтора нет вовсе.
+            // Выше веток entryResolvable/entryLeadsToNeutral — намеренно: они бурят сразу и
+            // несут собственные токены причин (REASON_ENTRY_UNRESOLVED / REASON_ENTRY_NEUTRAL).
+            packageInFocus() -> ReverseEntryDecision(
+                ReverseEntryAction.SKIP_ENTRY_FOREGROUND,
+                neutralWindow = true
             )
             // Немедленный вход не помог: дальше гейтовые повторы — потолок И остаток над резервом.
             // Причина останова: сначала потолок, затем бюджет (детерминированно для лога).

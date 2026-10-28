@@ -47,7 +47,8 @@ class ReverseEntryLoopTest {
         maxAttempts: Int = 3,
         budgetAboveReserveMs: Long = 20_000L,
         entryResolvable: Boolean = true,
-        entryLeadsToNeutral: Boolean = false
+        entryLeadsToNeutral: Boolean = false,
+        packageInFocus: Boolean = false
     ): LoopOutcome {
         var windowIndex = 0
         var attempts = 0
@@ -68,7 +69,8 @@ class ReverseEntryLoopTest {
                 immediateEntryDone = immediateEntryDone,
                 budgetAboveReserveMs = budgetAboveReserveMs,
                 entryResolvable = entryResolvable,
-                entryLeadsToNeutral = entryLeadsToNeutral
+                entryLeadsToNeutral = entryLeadsToNeutral,
+                packageInFocus = { packageInFocus }
             )
             when (decision.action) {
                 ReverseEntryAction.CONTINUE_DRILL ->
@@ -87,6 +89,9 @@ class ReverseEntryLoopTest {
                     attempts = decision.attempt
                     windowIndex++
                 }
+
+                ReverseEntryAction.SKIP_ENTRY_FOREGROUND ->
+                    return LoopOutcome(immediateEntries, attempts, decision.action, drilled = true)
             }
         }
     }
@@ -338,5 +343,133 @@ class ReverseEntryLoopTest {
             "потолок принятий исчерпан — цикл не крутится",
             SimpleRunner.shouldHandleWallBeforeEntry(reverse = true, wallsHandled = 2)
         )
+    }
+
+    @Test
+    fun `foreground step package skips re-entry without spending attempts`() {
+        // Прогон rmvseehl4: music_sys — `reverse_drill_from_neutral` и три
+        // `reverse_reentry attempt=1..3` при уже открытом плеере, затем `attempts_exhausted`.
+        val outcome = runEntryLoop(windows = listOf(Window.NEUTRAL), packageInFocus = true)
+        assertEquals(
+            "повтор входа заменён пропуском по фокусу",
+            ReverseEntryAction.SKIP_ENTRY_FOREGROUND,
+            outcome.action
+        )
+        assertEquals("немедленный вход был один", 1, outcome.immediateEntries)
+        assertEquals("попытки не тратились", 0, outcome.retries)
+        assertTrue("после пропуска шаг уходит на уровни", outcome.drilled)
+
+        // Счётчик попыток в самом решении: пропуск — не повтор, attempt не растёт.
+        val direct = ReverseExtras.entryLoopDecision(
+            reverse = true,
+            onStepScreen = { false },
+            foreignWindow = { false },
+            hasIntents = true,
+            attempts = 0,
+            maxAttempts = 3,
+            immediateEntryDone = true,
+            budgetAboveReserveMs = 20_000L,
+            packageInFocus = { true },
+        )
+        assertEquals(ReverseEntryAction.SKIP_ENTRY_FOREGROUND, direct.action)
+        assertEquals("пропуск не списывает попытку", 0, direct.attempt)
+    }
+
+    @Test
+    fun `foreground skip never fires before the immediate entry`() {
+        val decision = ReverseExtras.entryLoopDecision(
+            reverse = true,
+            onStepScreen = { false },
+            foreignWindow = { false },
+            hasIntents = true,
+            attempts = 0,
+            maxAttempts = 3,
+            immediateEntryDone = false,
+            budgetAboveReserveMs = 20_000L,
+            packageInFocus = { true }
+        )
+        assertEquals(
+            "первым действием остаётся немедленный вход",
+            ReverseEntryAction.DRILL_FROM_NEUTRAL,
+            decision.action
+        )
+    }
+
+    @Test
+    fun `modal window over the step package keeps re-entry`() {
+        val decision = ReverseExtras.entryLoopDecision(
+            reverse = true,
+            onStepScreen = { false },
+            foreignWindow = { false },
+            hasIntents = true,
+            attempts = 0,
+            maxAttempts = 3,
+            immediateEntryDone = true,
+            budgetAboveReserveMs = 20_000L,
+            packageInFocus = { false }
+        )
+        assertEquals(ReverseEntryAction.RETRY_ENTRY, decision.action)
+        assertEquals("повтор списывает попытку", 1, decision.attempt)
+    }
+
+    @Test
+    fun `neutral entry target keeps its own reason over the skip`() {
+        // Порядок веток: entryLeadsToNeutral остаётся выше пропуска, иначе токен
+        // REASON_ENTRY_NEUTRAL (carousel, прогон rmvjqdfrt) исчез бы из лога.
+        val decision = ReverseExtras.entryLoopDecision(
+            reverse = true,
+            onStepScreen = { false },
+            foreignWindow = { false },
+            hasIntents = true,
+            attempts = 1,
+            maxAttempts = 3,
+            immediateEntryDone = true,
+            budgetAboveReserveMs = 20_000L,
+            entryLeadsToNeutral = true,
+            packageInFocus = { true }
+        )
+        assertEquals(
+            "ветка нейтрального входа сохраняет приоритет",
+            ReverseEntryAction.CONTINUE_DRILL,
+            decision.action
+        )
+        assertEquals(ReverseExtras.REASON_ENTRY_NEUTRAL, decision.stopReason)
+    }
+
+    @Test
+    fun `unresolvable entry keeps its own reason over the skip`() {
+        val decision = ReverseExtras.entryLoopDecision(
+            reverse = true,
+            onStepScreen = { false },
+            foreignWindow = { false },
+            hasIntents = true,
+            attempts = 0,
+            maxAttempts = 3,
+            immediateEntryDone = true,
+            budgetAboveReserveMs = 20_000L,
+            entryResolvable = false,
+            packageInFocus = { true }
+        )
+        assertEquals(ReverseEntryAction.CONTINUE_DRILL, decision.action)
+        assertEquals(ReverseExtras.REASON_ENTRY_UNRESOLVED, decision.stopReason)
+    }
+
+    @Test
+    fun `forward never asks about the package focus`() {
+        // Ленивый предикат: в форварде решение выходит первым условием и окно не читает.
+        var asked = false
+        val decision = ReverseExtras.entryLoopDecision(
+            reverse = false,
+            onStepScreen = { false },
+            foreignWindow = { false },
+            hasIntents = true,
+            attempts = 0,
+            maxAttempts = 3,
+            immediateEntryDone = false,
+            budgetAboveReserveMs = 20_000L,
+            packageInFocus = { asked = true; true }
+        )
+        assertEquals(ReverseEntryAction.CONTINUE_DRILL, decision.action)
+        assertFalse("предикат фокуса в форварде не зовётся", asked)
     }
 }
