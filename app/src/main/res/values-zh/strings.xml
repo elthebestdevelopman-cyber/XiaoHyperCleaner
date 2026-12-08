@@ -231,6 +231,8 @@
     <!-- ========== 3 次失败后的后备对话框 ========== -->
     <string name="fallback_accessibility_title">无法自动启用服务</string>
     <string name="fallback_accessibility_text">经过 3 次尝试，系统不允许启用该服务。很可能您需要在应用卡片中允许"受限设置"。请按以下步骤操作：\n\n1. 点击下方"打开设置"\n2. 在应用卡片中点击 ⋮（右上角）\n3. 选择"允许受限设置"\n4. 返回应用并点击"重试"</string>
+<string name="accessibility_offline_title">服务已开启但无响应</string>
+    <string name="accessibility_offline_text">权限已授予，但无障碍服务未连接——连接后才会开始步骤。请点击「重试」：通常服务会在几秒内自行恢复。如果无效，请点击「打开设置」，关闭 XiaoHyperCleaner 服务后再重新开启。</string>
     <string name="fallback_overlay_title">无法启用悬浮窗</string>
     <string name="fallback_overlay_text">经过 3 次尝试未获得权限。请手动打开设置并启用"允许在其他应用上层显示"。</string>
     <string name="fallback_retry">重试</string>

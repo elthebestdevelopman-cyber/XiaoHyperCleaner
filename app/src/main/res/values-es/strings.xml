@@ -230,6 +230,8 @@
     <!-- ========== DIÁLOGO DE RESPALDO TRAS 3 FALLOS ========== -->
     <string name="fallback_accessibility_title">No se pudo activar el servicio automáticamente</string>
     <string name="fallback_accessibility_text">Tras 3 intentos el sistema no permitió activar el servicio. Probablemente necesitas permitir "Configuración restringida" en la tarjeta de la app. Sigue los pasos:\n\n1. Toca "Abrir ajustes" abajo\n2. En la tarjeta de la app toca ⋮ (arriba a la derecha)\n3. Selecciona "Permitir configuración restringida"\n4. Vuelve a la app y toca "Intentar de nuevo"</string>
+<string name="accessibility_offline_title">El servicio está activado, pero no responde</string>
+    <string name="accessibility_offline_text">El permiso está concedido, pero el servicio de accesibilidad no está conectado: los pasos solo empiezan cuando se conecte. Toca «Intentar de nuevo»: normalmente el servicio vuelve en un par de segundos. Si no funciona, usa «Abrir ajustes», desactiva el servicio de XiaoHyperCleaner y actívalo otra vez.</string>
     <string name="fallback_overlay_title">No se pudo activar mostrar sobre otras apps</string>
     <string name="fallback_overlay_text">Tras 3 intentos no se concedió el permiso. Abre los ajustes manualmente y activa "Permitir mostrar sobre otras apps".</string>
     <string name="fallback_retry">Intentar de nuevo</string>

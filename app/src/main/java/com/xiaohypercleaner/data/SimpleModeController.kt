@@ -55,6 +55,15 @@ class SimpleModeController(
 ) {
     companion object {
         private const val TAG = "SimpleModeController"
+
+        /** Шаг фонового опроса живости сервиса, когда он включён в настройках, но не отвечает. */
+        private const val ACCESSIBILITY_LIVE_POLL_MS = 150L
+
+        /** Опрос после обнаружения offline (≈2 с): сервис обычно переподключается сам. */
+        private const val ACCESSIBILITY_LIVE_POLLS = 13
+
+        /** Опрос по кнопке «Проверить снова» (≈3 с): пользователь ждёт результат явно. */
+        private const val ACCESSIBILITY_LIVE_RECHECK_POLLS = 20
     }
 
     data class SimpleModeState(
@@ -68,6 +77,13 @@ class SimpleModeController(
         val showAppInfoDialog: Boolean = false,
         val showOverlayDialog: Boolean = false,
         val showAccessibilityDialog: Boolean = false,
+        /**
+         * Сервис ВКЛЮЧЁН в настройках, но не подключён: это не «нет разрешения», поэтому
+         * показывается отдельный диалог с «Проверить снова», а не запрос разрешения.
+         */
+        val showAccessibilityOfflineDialog: Boolean = false,
+        /** Сколько раз подряд сервис оказался включён, но offline: гейт конечности цикла. */
+        val accessibilityOfflineAttempts: Int = 0,
         val showRestrictedDialog: Boolean = false,
         val showLocationDialog: Boolean = false,
         val showPermissionFallbackDialog: Boolean = false,
@@ -127,6 +143,100 @@ class SimpleModeController(
         }
     }
 
+    /**
+     * Сервис включён в настройках, но не отвечает: показываем диалог «не отвечает» и опрашиваем
+     * живость в фоне.
+     *
+     * Попытки считаются здесь же: раньше единственный счётчик рос по кнопке диалога разрешения,
+     * поэтому с префлайта fallback-диалог был недостижим, а возврат из настроек вёл назад в
+     * настройки бесконечно.
+     */
+    private fun onAccessibilityOfflineDetected() {
+        val attempts: Int = state.accessibilityOfflineAttempts + 1
+        if (attempts >= AppConstants.MAX_ACCESSIBILITY_ATTEMPTS) {
+            AppLog.w(TAG, "accessibility offline: $attempts attempt(s) — fallback dialog")
+            setState {
+                copy(
+                    phase = SimpleModePhase.PERMISSIONS,
+                    permissionSubPhase = PermissionSubPhase.ACCESSIBILITY,
+                    showAccessibilityOfflineDialog = false,
+                    showAccessibilityDialog = false,
+                    showPermissionFallbackDialog = true,
+                    stuckPhase = PermissionSubPhase.ACCESSIBILITY,
+                    accessibilityOfflineAttempts = attempts
+                )
+            }
+            return
+        }
+        setState {
+            copy(
+                phase = SimpleModePhase.PERMISSIONS,
+                permissionSubPhase = PermissionSubPhase.ACCESSIBILITY,
+                showAccessibilityOfflineDialog = true,
+                showAccessibilityDialog = false,
+                showOverlayDialog = false,
+                showBatteryDialog = false,
+                accessibilityOfflineAttempts = attempts
+            )
+        }
+        scheduleAccessibilityLiveRecheck(ACCESSIBILITY_LIVE_POLLS)
+    }
+
+    /**
+     * Фоновый опрос живости: включённый сервис после перезапуска процесса обычно переподключается
+     * сам за 1–2 с, и поход в настройки разрешения для этого не нужен.
+     */
+    private fun scheduleAccessibilityLiveRecheck(polls: Int): Job? {
+        if (offlineRecheckJob?.isActive == true) return offlineRecheckJob
+        val job: Job = scope.launch {
+            repeat(polls) {
+                delay(ACCESSIBILITY_LIVE_POLL_MS.milliseconds)
+                if (accessibilityLive()) {
+                    AppLog.i(TAG, "accessibility service back online — advancing")
+                    setState { copy(showAccessibilityOfflineDialog = false) }
+                    advance()
+                    return@launch
+                }
+            }
+            AppLog.w(
+                TAG,
+                "accessibility service still offline after ${polls * ACCESSIBILITY_LIVE_POLL_MS} ms"
+            )
+        }
+        offlineRecheckJob = job
+        return job
+    }
+
+    /** «Проверить снова» в диалоге «сервис включён, но не отвечает». */
+    fun onAccessibilityOfflineRecheck() {
+        AppLog.i(TAG, "accessibility offline: manual recheck")
+        setState { copy(showAccessibilityOfflineDialog = false) }
+        if (accessibilityLive()) {
+            advance()
+            return
+        }
+        offlineRecheckJob?.cancel()
+        val job: Job? = scheduleAccessibilityLiveRecheck(ACCESSIBILITY_LIVE_RECHECK_POLLS)
+        scope.launch {
+            job?.join()
+            // Не дождались: диалог возвращается, попытка считается (после MAX — fallback).
+            if (state.active && !accessibilityLive()) onAccessibilityOfflineDetected()
+        }
+    }
+
+    /** «Открыть настройки» в диалоге offline: попытка считается, цикл остаётся конечным. */
+    fun onAccessibilityOfflineOpenSettings() {
+        AppLog.i(TAG, "accessibility offline: open settings")
+        setState {
+            copy(
+                showAccessibilityOfflineDialog = false,
+                accessibilityOfflineAttempts = accessibilityOfflineAttempts + 1
+            )
+        }
+        ChainFlags.waitingAccessibilityReturn = true
+        permissionFlow.openAccessibilityWithPointer()
+    }
+
     private fun checkOverlay(): Boolean = Settings.canDrawOverlays(context)
 
     private var state: SimpleModeState = SimpleModeState()
@@ -142,6 +252,8 @@ class SimpleModeController(
     private var notifTransparency: Boolean = true
 
     private var autoFlowJob: Job? = null
+    /** Фоновый опрос живости сервиса: не даёт превратить «включён, но не отвечает» в цикл настроек. */
+    private var offlineRecheckJob: Job? = null
     /** Сырой журнал провалов ДО фильтрации: пользовательское ведро — `failedStepIds` в состоянии. */
     private val failedIds: MutableList<String> = mutableListOf()
     /** Сырой журнал «не подтверждено»: шаг мимо ведра провалов, но и не успех. */
@@ -305,6 +417,8 @@ class SimpleModeController(
         AppLog.i(TAG, "Starting simple mode, needsRestrictedUnlock=$needsRestrictedUnlock")
         isAccessibilityEnabled = checkAccessibility()
         isOverlayGranted = checkOverlay()
+        // Новый прогон не должен подхватывать опрос живости от предыдущего.
+        offlineRecheckJob?.cancel()
         failedIds.clear()
         unconfirmedIds.clear()
         skippedIds.clear()
@@ -555,14 +669,14 @@ class SimpleModeController(
                 " battery=$batteryPreflight"
         )
         if (isAccessibilityEnabled && !accessibilityOnline) {
-            // Включён в настройках, но сервис не отвечает: шаги шли слепыми (windows=0),
-            // результат — мусорные провалы и невозможный откат. Возвращаемся к разрешению:
-            // пользователю нужно выключить и включить сервис заново.
+            // Включён в настройках, но сервис не отвечает: шаги шли бы слепыми (windows=0),
+            // а запрос разрешения здесь — тупик: разрешение ЕСТЬ, и диалог «выдайте разрешение»
+            // гонял пользователя по кругу «настройки → приложение → настройки».
             AppLog.w(
                 TAG,
-                "preflight: accessibility enabled but service offline — back to permission phase"
+                "preflight: accessibility enabled but service offline — awaiting reconnect"
             )
-            backToAccessibilityPermission()
+            onAccessibilityOfflineDetected()
             return false
         }
         if (!isAccessibilityEnabled) {
@@ -606,7 +720,10 @@ class SimpleModeController(
             copy(
                 phase = SimpleModePhase.STEPS,
                 permissionSubPhase = PermissionSubPhase.DONE,
-                showBatteryDialog = false
+                showBatteryDialog = false,
+                // Прогон стартовал: диалог «сервис не отвечает» и его счётчик больше не нужны.
+                showAccessibilityOfflineDialog = false,
+                accessibilityOfflineAttempts = 0
             )
         }
         return true
@@ -993,6 +1110,7 @@ class SimpleModeController(
     private fun reset() {
         AppLog.i(TAG, "Resetting simple mode controller")
         autoFlowJob?.cancel()
+        offlineRecheckJob?.cancel()
         OverlayController.endPhase()
         OverlayController.hide(context)
         releaseWakeLock()  // НОВОЕ (beta11): освобождаем wake lock

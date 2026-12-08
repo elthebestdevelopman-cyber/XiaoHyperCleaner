@@ -204,6 +204,8 @@
     <!-- ========== FALLBACK DIALOG ========== -->
     <string name="fallback_accessibility_title">स्वचालित रूप से सक्षम नहीं किया जा सका</string>
     <string name="fallback_accessibility_text">कृपया ऐप कार्ड में "प्रतिबंधित सेटिंग्स की अनुमति दें" चालू करें।</string>
+<string name="accessibility_offline_title">सेवा चालू है लेकिन जवाब नहीं दे रही</string>
+    <string name="accessibility_offline_text">अनुमति दी गई है, लेकिन एक্সেসিবিলিটি सेवा कनेक्ट नहीं है — कनेक्ट होने के बाद ही चरण शुरू होंगे। «पुनः प्रयास करें» दबाएँ: सेवा आमतौर पर कुछ सेकंड में अपने आप लौट आती है। अगर न हो, «सेटिंग्स खोलें» दबाएँ, XiaoHyperCleaner सेवा बंद करके फिर चालू करें।</string>
     <string name="fallback_overlay_title">ओवरले सक्षम नहीं किया जा सका</string>
     <string name="fallback_overlay_text">मैन्युअल रूप से सेटिंग्स खोलें और अन्य ऐप्स के ऊपर प्रदर्शित करने की अनुमति दें।</string>
     <string name="fallback_retry">पुनः प्रयास करें</string>

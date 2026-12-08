@@ -89,8 +89,10 @@
     <string name="dev_mode_dialog_text">To continue, enable Developer mode. Open "About phone" and tap "MIUI version" 7 times.</string>
     <string name="dev_mode_dialog_open_about">Open "About phone"</string>
     <string name="dev_mode_dialog_retry">Try again</string>
-
     <!-- ========== ACCESSIBILITY ========== -->
+    <string name="accessibility_offline_title">Service is on but not responding</string>
+    <string name="accessibility_offline_text">The permission is granted, but the accessibility service is not connected — steps start only after it connects. Tap "Try again": the service usually comes back within a couple of seconds. If that fails, use "Open settings", turn the XiaoHyperCleaner service off and on again.</string>
+
     <string name="accessibility_explanation_text">The Accessibility service helps users with limited mobility automatically navigate system settings screens: it taps the required switches for the user. Used only to navigate system screens at your request. No data is collected or sent to servers.</string>
 
     <!-- ========== OVERLAY ========== -->

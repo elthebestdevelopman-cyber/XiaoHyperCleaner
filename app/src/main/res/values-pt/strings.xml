@@ -204,6 +204,8 @@
     <!-- ========== FALLBACK DIALOG ========== -->
     <string name="fallback_accessibility_title">Não foi possível ativar o serviço</string>
     <string name="fallback_accessibility_text">Por favor, permita "Configurações restritas" nas informações do aplicativo.</string>
+<string name="accessibility_offline_title">O serviço está ativado, mas não responde</string>
+    <string name="accessibility_offline_text">A permissão foi concedida, mas o serviço de acessibilidade não está conectado — as etapas começam só depois da conexão. Toque em «Tentar novamente»: em geral o serviço volta em alguns segundos. Se não funcionar, use «Abrir configurações», desative o serviço do XiaoHyperCleaner e ative de novo.</string>
     <string name="fallback_overlay_title">Não foi possível ativar a sobreposição</string>
     <string name="fallback_overlay_text">Abra as configurações manualmente e ative a permissão.</string>
     <string name="fallback_retry">Tentar novamente</string>

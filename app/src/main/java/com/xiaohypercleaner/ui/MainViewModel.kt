@@ -319,6 +319,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 simpleDone = s.done,
                 simpleModeActive = running,
                 showAccessibilityDialog = if (running) s.showAccessibilityDialog else false,
+                showAccessibilityOfflineDialog = if (running) s.showAccessibilityOfflineDialog else false,
                 showOverlayDialog = if (running) s.showOverlayDialog else false,
                 showRestrictedDialog = if (running) s.showRestrictedDialog else false,
                 showAppInfoDialog = if (running) s.showAppInfoDialog else false,
@@ -1203,6 +1204,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onBatteryDialogSkipped() = simpleController.onBatteryDialogSkipped()
     fun onPermissionFallbackRetry() = simpleController.onFallbackRetry()
     fun onPermissionFallbackOpenSettings() = simpleController.onFallbackOpenSettings()
+    fun onAccessibilityOfflineRecheck() = simpleController.onAccessibilityOfflineRecheck()
+    fun onAccessibilityOfflineOpenSettings() = simpleController.onAccessibilityOfflineOpenSettings()
+    fun onAccessibilityOfflineRecheck() = simpleController.onAccessibilityOfflineRecheck()
+    fun onAccessibilityOfflineOpenSettings() = simpleController.onAccessibilityOfflineOpenSettings()
 
     fun onPermissionFallbackCancelled() {
         simpleController.onFallbackCancelled()

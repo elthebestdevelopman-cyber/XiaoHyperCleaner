@@ -204,6 +204,8 @@
     <!-- ========== FALLBACK DIALOG ========== -->
     <string name="fallback_accessibility_title">Tidak dapat mengaktifkan otomatis</string>
     <string name="fallback_accessibility_text">Harap izinkan "Setelan yang dibatasi" di info aplikasi.</string>
+<string name="accessibility_offline_title">Layanan aktif tetapi tidak merespons</string>
+    <string name="accessibility_offline_text">Izin sudah diberikan, tetapi layanan aksesibilitas belum terhubung — langkah dimulai hanya setelah terhubung. Ketuk «Coba lagi»: biasanya layanan kembali dalam beberapa detik. Jika gagal, gunakan «Buka setelan», matikan layanan XiaoHyperCleaner lalu nyalakan lagi.</string>
     <string name="fallback_overlay_title">Tidak dapat mengaktifkan hamparan</string>
     <string name="fallback_overlay_text">Buka setelan secara manual dan izinkan tampilan di atas aplikasi lain.</string>
     <string name="fallback_retry">Coba lagi</string>

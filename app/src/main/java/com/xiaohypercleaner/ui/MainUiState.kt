@@ -85,6 +85,9 @@ data class MainUiState(
     /** Диалог запроса Accessibility */
     val showAccessibilityDialog: Boolean = false,
 
+    /** Сервис включён, но не подключён: диалог «не отвечает», а не запрос разрешения */
+    val showAccessibilityOfflineDialog: Boolean = false,
+
     /** Диалог запроса Overlay */
     val showOverlayDialog: Boolean = false,
 
@@ -276,7 +279,8 @@ data class MainUiState(
 
     /** Проверяет, открыт ли какой-либо диалог */
     val hasOpenDialog: Boolean
-        get() = showAccessibilityDialog || showOverlayDialog || showRestrictedDialog ||
+        get() = showAccessibilityDialog || showAccessibilityOfflineDialog || showOverlayDialog ||
+                showRestrictedDialog ||
                 showAppInfoDialog || showLocationDialog || showPermissionFallbackDialog ||
                 showBatteryDialog || showOptionsDialog || showDnsWarningDialog ||
                 showLevelDialog || showLevelConfirm || showShizukuDialog ||

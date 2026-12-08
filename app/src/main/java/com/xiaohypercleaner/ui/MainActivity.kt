@@ -628,6 +628,24 @@ private fun MainDialogsHost(
             }
         )
     }
+    if (state.showAccessibilityOfflineDialog) {
+        PermissionFallbackDialog(
+            title = stringResource(R.string.accessibility_offline_title),
+            text = stringResource(R.string.accessibility_offline_text),
+            onRetry = {
+                AppLog.i(MainActivity.TAG, "accessibility offline dialog: recheck clicked")
+                vm.onAccessibilityOfflineRecheck()
+            },
+            onOpenSettings = {
+                AppLog.i(MainActivity.TAG, "accessibility offline dialog: open settings clicked")
+                vm.onAccessibilityOfflineOpenSettings()
+            },
+            onCancel = {
+                AppLog.i(MainActivity.TAG, "accessibility offline dialog: cancelled")
+                vm.onPermissionFallbackCancelled()
+            }
+        )
+    }
     if (state.showAccessibilityDialog) {
         AccessibilityConsentDialog(
             onConfirm = {

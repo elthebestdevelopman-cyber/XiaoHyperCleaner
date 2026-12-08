@@ -6,16 +6,8 @@ plugins {
 android {
     namespace = "com.xiaohypercleaner"
     compileSdk = 37
-
-    // Ключ владельца: нужен, чтобы ставить сборку ПОВЕРХ уже установленного APK
-    // (debug-ключ AS даёт INSTALL_FAILED_UPDATE_INCOMPATIBLE). Секреты — только из
-    // окружения: XHC_KEYSTORE_PATH, XHC_STORE_PASSWORD, XHC_KEY_PASSWORD,
-    // необязательный XHC_KEY_ALIAS (по умолчанию xiaohypercleaner).
     val ownerKeystore = System.getenv("XHC_KEYSTORE_PATH")
         ?.takeIf { it.isNotBlank() && file(it).exists() }
-    // Молчаливый откат на debug-ключ — ловушка: такой APK нельзя поставить поверх
-    // owner-подписанной сборки (INSTALL_FAILED_UPDATE_INCOMPATIBLE), а в логе об этом ни слова.
-    // Предупреждение печатается всегда, XHC_REQUIRE_OWNER_KEY=1 превращает его в ошибку.
     if (ownerKeystore == null) {
         val requireOwner = System.getenv("XHC_REQUIRE_OWNER_KEY")
             .orEmpty().let { it == "1" || it.equals("true", ignoreCase = true) }
@@ -39,8 +31,8 @@ android {
         applicationId = "com.xiaohypercleaner"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0-beta2"
+        versionCode = 3
+        versionName = "1.0-beta3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
